@@ -77,6 +77,9 @@ export default function ScanResultsPage() {
     comments: v.comments ?? v.comment_count ?? 0,
     duration: v.duration || v.duration_formatted || "",
     thumbnail_url: v.thumbnail_url || "",
+    platform: v.platform || "youtube",
+    catalog_match: v.catalog_match || v.heuristic?.catalog_match || null,
+    fingerprint_match: v.fingerprint_match || v.score_result?.fingerprint_match || null,
     classification:
       v.classification || v.score_result?.classification || "LEGITIMATE",
     confidence: v.confidence ?? v.score_result?.confidence ?? 0,
@@ -201,6 +204,45 @@ export default function ScanResultsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {summary?.edtech &&
+        (summary.edtech.courses?.length ||
+          summary.edtech.official_channel_title ||
+          summary.edtech.official_channel_id) && (
+          <div className="card space-y-2 !p-4">
+            <p className="text-sm font-semibold">What was searched</p>
+            <p className="text-xs text-gray-500">
+              {summary.catalog_videos
+                ? `${summary.catalog_videos} official lectures are the reference. A hit names the lecture it matches.`
+                : "No official lecture catalog was available, so hits are keyword leads until a channel is matched."}
+              {summary.edtech.official_channel_title || summary.edtech.official_channel_id
+                ? ` Reference channel: ${
+                    summary.edtech.official_channel_title || summary.edtech.official_channel_id
+                  }${summary.edtech.auto_channel ? " (matched from the institution name)" : ""}.`
+                : ""}
+            </p>
+            {!!summary.edtech.courses?.length && (
+              <div className="flex flex-wrap gap-2">
+                {(summary.edtech.courses ?? []).map((course) => (
+                  <Chip key={course} label={course} size="small" variant="outlined" />
+                ))}
+              </div>
+            )}
+            {!!summary.edtech.teachers?.length && (
+              <p className="text-xs text-gray-500">
+                Teachers: {(summary.edtech.teachers ?? []).join(", ")}
+              </p>
+            )}
+          </div>
+        )}
+
+      {!!summary?.warnings?.length && (
+        <Alert severity="warning">
+          {summary.warnings.map((warning) => (
+            <div key={warning}>{warning}</div>
+          ))}
+        </Alert>
       )}
 
       {/* Tabs */}

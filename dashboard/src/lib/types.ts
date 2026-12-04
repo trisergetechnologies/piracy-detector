@@ -130,6 +130,15 @@ export interface ScanSummary {
   legitimate_filtered: number;
   catalog_videos?: number;
   deep_crawl_enabled?: boolean;
+  warnings?: string[];
+  edtech?: {
+    courses?: string[];
+    teachers?: string[];
+    queries?: string[];
+    official_channel_id?: string;
+    official_channel_title?: string;
+    auto_channel?: boolean;
+  };
   telegram_seeds_harvested?: number;
   fingerprint?: {
     enabled?: boolean;

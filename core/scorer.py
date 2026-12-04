@@ -304,10 +304,15 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
         return {"tier": "weak", "confidence": min(55, 30 + int(title_sim * 25)),
                 "reason": f"title shares only common course words with official video "
                           f"'{official_title}' ({title_sim:.0%}); content not verified{llm_note}"}
+    names_target = "brand_mention" in signals or any(
+        s.startswith("course_mention:") for s in signals
+    )
     dur_ref = _signal_value(signals, "duration_equals_official")
-    if dur_ref and "brand_mention" in signals:
+    if dur_ref and names_target:
+        course = next((s.split(":", 1)[1] for s in signals if s.startswith("course_mention:")), "")
+        named = f"course '{course}'" if course else "the rights holder"
         return {"tier": "weak", "confidence": 62,
-                "reason": f"same duration as official video {dur_ref} and names the rights holder; "
+                "reason": f"same duration as official video {dur_ref} and names {named}; "
                           f"content not verified{llm_note}"}
     if dur_ref and "piracy_title_kw" in signals:
         # Measured on a real scan: 6 of 6 such hits were unrelated channels.
@@ -319,7 +324,7 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
                           f"content not verified{llm_note}"}
     # Heuristics alone only count when the classifier could not run; otherwise
     # its LEGITIMATE verdict stands.
-    if llm_failed and h_score >= 40 and "brand_mention" in signals:
+    if llm_failed and h_score >= 40 and names_target:
         shown = ", ".join(s for s in signals if not s.startswith("tier:"))
         return {"tier": "weak", "confidence": min(69, 40 + int(h_score * 0.4)),
                 "reason": f"heuristics only ({shown}); content not verified{llm_note}"}

@@ -161,9 +161,10 @@ export default function TelegramScanPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Telegram Scan</h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Phase C — sibling platform to YouTube. Harvests{" "}
-          <code className="text-xs">t.me</code> seeds from YouTube bridges,
-          scans channels for dumps, and reuses audio fingerprints for proof.
+          Finds Telegram channels circulating this institution&apos;s courses.
+          Course and batch names are learned from the public YouTube channel
+          and searched here, including dumps that never write the brand name.
+          Posted files are compared to official lecture titles and durations.
         </p>
       </div>
 

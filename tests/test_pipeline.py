@@ -112,6 +112,22 @@ def test_api_search_respects_budget_and_uses_date_order(stub_search, monkeypatch
     assert fn.notes["api_search_stopped"]["reason"] == "budget"
 
 
+def test_api_budget_is_spent_on_course_names(stub_search, monkeypatch):
+    """Course queries get the paid calls. Generic brand x date-window calls do not."""
+    monkeypatch.setattr(search_engine, "YOUTUBE_SEARCH_BUDGET_PER_SCAN", 300)
+    funnel.start("t-course-budget", "youtube", "Physics Wallah")
+    yt = FakeYT()
+    search_engine.discover_videos(
+        "Physics Wallah", scan_type="piracy", yt_client=yt, catalog=_catalog(),
+        enable_deep_crawl=False,
+        priority_queries=["Arjuna JEE 2026", "Arjuna JEE 2026 telegram", "Yakeen NEET"],
+    )
+    assert [c["q"] for c in yt.search_calls] == [
+        "Arjuna JEE 2026", "Arjuna JEE 2026 telegram", "Yakeen NEET",
+    ]
+    assert all(c["order"] == "date" for c in yt.search_calls)
+
+
 def test_api_search_stops_on_quota_and_records_it(stub_search):
     fn = funnel.start("t-quota", "youtube", "Brand")
     yt = FakeYT(quota_after=2)

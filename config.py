@@ -153,9 +153,30 @@ QUERY_TEMPLATES = {
     ],
 }
 
-# Piracy-specific templates appended when scan_type includes piracy.
-# Pirates rarely put the official brand name first -- they use course names,
-# subjects, "free" bait, and telegram/drive links.
+# Queries actually sent for a piracy scan. Course and batch names learned from
+# the institution are searched first (see core/edtech_keywords.py). This list
+# is only the brand fallback. The long template list below is not sent: each
+# YouTube search.list call costs 100 quota units, and dozens of generic
+# suffixes ("class 9", "unacademy") used to exhaust the daily quota before a
+# real course name was ever searched.
+PIRACY_CORE_TEMPLATES = [
+    "{name} full lecture",
+    "{name} complete course",
+    "{name} full course",
+    "{name} telegram",
+    "{name} free course",
+    "{name} batch",
+    "{name} leaked",
+    "{name} class recording",
+    "{name} free download",
+    "{name} recorded class",
+    "{first} sir full lecture",
+    "{first} sir telegram",
+    "{first} sir batch",
+]
+
+# Historical brand-suffix list. Kept for reference; discover_videos does not
+# expand it. Pirates title dumps with the course or batch, not these suffixes.
 PIRACY_QUERY_TEMPLATES = [
     # Direct re-upload patterns
     "{name} full video",

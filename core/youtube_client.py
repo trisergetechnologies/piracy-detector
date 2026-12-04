@@ -329,6 +329,32 @@ class YouTubeClient:
 
         return items
 
+    def list_channel_playlists(self, channel_id: str, max_results: int = 50) -> List[dict]:
+        """Named playlists on a channel (not the uploads feed). One quota unit per page.
+
+        Playlist titles are the institution's course and batch names.
+        """
+        resp = self._call(
+            lambda c: c.playlists()
+            .list(
+                part="snippet,contentDetails",
+                channelId=channel_id,
+                maxResults=min(max_results, 50),
+            )
+            .execute(),
+            YOUTUBE_LIST_COST,
+        )
+        rows: List[dict] = []
+        for item in resp.get("items") or []:
+            snip = item.get("snippet") or {}
+            rows.append({
+                "playlist_id": item.get("id") or "",
+                "title": snip.get("title") or "",
+                "item_count": int((item.get("contentDetails") or {}).get("itemCount") or 0),
+                "channel_id": channel_id,
+            })
+        return rows
+
     def get_uploads_playlist_id(self, channel_id: str) -> Optional[str]:
         """Return the channel's uploads playlist id (UU...)."""
         info = self.get_channel_info(channel_id)

@@ -16,9 +16,8 @@ from config import (
     CATALOG_QUERY_TITLES,
     DEEP_CRAWL_MAX_CHANNELS,
     DEEP_CRAWL_MAX_VIDEOS_PER_CHANNEL,
+    PIRACY_CORE_TEMPLATES,
     PIRACY_HINGLISH_TEMPLATES,
-    PIRACY_OBFUSCATED_TEMPLATES,
-    PIRACY_QUERY_TEMPLATES,
     QUERY_MAX_NAME_VARIANTS,
     QUERY_TEMPLATES,
     QUERY_VARIANT_SUFFIXES,
@@ -31,6 +30,7 @@ from config import (
 )
 from core import funnel
 from core.catalog import catalog_derived_queries
+from core.edtech_keywords import course_search_queries, keywords_from_sources
 from core.heuristics import select_channels_for_deep_crawl
 
 logger = logging.getLogger(__name__)
@@ -83,13 +83,9 @@ def generate_queries(
     if scan_type == "defamatory":
         templates = list(defamatory_templates)
     elif scan_type == "piracy":
-        templates = list(PIRACY_QUERY_TEMPLATES) + list(PIRACY_OBFUSCATED_TEMPLATES)
+        templates = list(PIRACY_CORE_TEMPLATES)
     else:
-        templates = (
-            list(defamatory_templates)
-            + list(PIRACY_QUERY_TEMPLATES)
-            + list(PIRACY_OBFUSCATED_TEMPLATES)
-        )
+        templates = list(defamatory_templates) + list(PIRACY_CORE_TEMPLATES)
 
     parts = entity_name.strip().split()
     first = parts[0] if parts else entity_name
@@ -467,14 +463,18 @@ def discover_videos(
     enable_deep_crawl: bool = True,
     channel_map_seed: Optional[Dict[str, dict]] = None,  # unused; kept for call compatibility
     extra_queries: Optional[List[str]] = None,
+    priority_queries: Optional[List[str]] = None,
 ) -> List[dict]:
     """
     Discovery pipeline (free sources first, paid API inside a budget):
-      1. Queries: brand + obfuscated + Hinglish/misspelling variants +
-         official-title queries + titles of earlier confirmed hits
-      2. yt-dlp relevance search for every query (free)
-      3. yt-dlp upload-date search for the top queries (free; low-view/new uploads)
-      4. search.list, order=date, disjoint date windows, capped by budget
+      1. Queries: learned course/batch names first, then a short brand set,
+         Hinglish variants, official lecture titles, earlier confirmed hits
+      2. yt-dlp relevance search (free). If few course names were supplied,
+         phrases repeated in those results are searched too
+      3. yt-dlp upload-date search (free; low-view/new uploads)
+      4. search.list on the course names (one recent window, then older),
+         capped by budget. Generic brand windows are used only when no
+         course name is known
       5. RSS for known pirate channels (free)
       6. Deep-crawl channels chosen by evidence (no subscriber filter)
     Nothing is filtered or ranked by views, subscribers or likes.
@@ -485,18 +485,31 @@ def discover_videos(
     official_video_ids: Set[str] = set(catalog.get("video_ids") or set())
     official_channel_ids: Set[str] = set(catalog.get("channel_ids") or set())
 
+    priority: List[str] = []
+    seen_priority: Set[str] = set()
+    for raw_q in priority_queries or []:
+        q = " ".join(str(raw_q).split())
+        if q and q.lower() not in seen_priority:
+            seen_priority.add(q.lower())
+            priority.append(q)
+
     queries = generate_queries(entity_name, entity_type, scan_type)
     title_queries: List[str] = []
     if piracy:
         queries += [q for q in expand_piracy_queries(entity_name) if q not in queries]
         if catalog.get("title_index"):
             title_queries = catalog_derived_queries(
-                catalog["title_index"], entity_name, max_queries=CATALOG_QUERY_TITLES * 3
+                catalog["title_index"], entity_name, max_queries=CATALOG_QUERY_TITLES
             )
         title_queries += [q for q in (extra_queries or []) if q and q not in title_queries]
         queries += [q for q in title_queries if q not in queries]
+    if priority:
+        queries = priority + [q for q in queries if q.lower() not in seen_priority]
 
-    logger.info("Discovery: %d queries for '%s' (%s)", len(queries), entity_name, entity_type)
+    logger.info(
+        "Discovery: %d queries for '%s' (%s), %d from learned courses",
+        len(queries), entity_name, entity_type, len(priority),
+    )
 
     seen_ids: Set[str] = set(official_video_ids)  # skip official from the start
     all_videos: List[dict] = []
@@ -523,13 +536,34 @@ def discover_videos(
             added += 1
         return added
 
-    # 1+2. yt-dlp relevance search (free)
+    # 1+2. yt-dlp relevance search (free). Course names are already at the front.
     ytdlp_ok = _ytdlp_available()
+    mined_queries: List[str] = []
     if ytdlp_ok:
         for q, hits in _ytdlp_batch(queries, max_results_per_query, date_from, date_to):
             fn.query("ytdlp", q, len(hits), _add(hits))
-        # 3. Upload-date ordering: official titles first, then brand piracy queries
-        date_queries = (title_queries + queries)[: max(YTDLP_DATE_SEARCH_QUERIES, 0)] if piracy else []
+        # No course list yet: phrases repeated beside the brand become queries.
+        if piracy and len(priority) < 4 and all_videos:
+            already = {q.lower() for q in queries}
+            kw = keywords_from_sources(entity_name, [], [v.get("title") or "" for v in all_videos])
+            for q in course_search_queries(kw["courses"], kw["teachers"], limit=12):
+                if q.lower() not in already:
+                    already.add(q.lower())
+                    mined_queries.append(q)
+            if mined_queries:
+                fn.note("mined_course_queries", {"queries": mined_queries[:8]})
+                for q, hits in _ytdlp_batch(
+                    mined_queries, max_results_per_query, date_from, date_to
+                ):
+                    fn.query("ytdlp", q, len(hits), _add(hits))
+                queries.extend(mined_queries)
+        # 3. Upload-date ordering, course names and official titles first.
+        # With neither, fall back to the brand queries so a name-only scan
+        # still surfaces fresh uploads.
+        date_head = priority + mined_queries + title_queries
+        if piracy and not date_head:
+            date_head = queries
+        date_queries = date_head[: max(YTDLP_DATE_SEARCH_QUERIES, 0)] if piracy else []
         for q, hits in _ytdlp_batch(date_queries, max_results_per_query, date_from, date_to, by_date=True):
             fn.query("ytdlp_date", q, len(hits), _add(hits))
     else:
@@ -539,13 +573,31 @@ def discover_videos(
     # 4. Paid search.list inside a per-scan budget
     if yt_client:
         calls_left = max(YOUTUBE_SEARCH_BUDGET_PER_SCAN // YOUTUBE_SEARCH_COST, 0)
-        api_queries = (
-            [tpl.format(name=entity_name.strip()) for tpl in YOUTUBE_API_QUERY_TEMPLATES]
-            if piracy else queries[:5]
-        )
-        if not ytdlp_ok:
-            api_queries = queries  # API is the only search source left
-        planned = [(q, w) for w in _api_date_windows(date_from, date_to) for q in api_queries]
+        course_api: List[str] = []
+        seen_api: Set[str] = set()
+        for q in priority + mined_queries:
+            if q.lower() not in seen_api:
+                seen_api.add(q.lower())
+                course_api.append(q)
+        course_api = course_api[:8]
+        if piracy and course_api and ytdlp_ok:
+            api_queries = course_api
+            if date_from or date_to:
+                windows = _api_date_windows(date_from, date_to)
+            else:
+                # Recent uploads first (one call per course), then everything
+                # older. Not four overlapping windows of the bare brand name.
+                cutoff = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                windows = [(cutoff, None), (None, cutoff)]
+        else:
+            api_queries = (
+                [tpl.format(name=entity_name.strip()) for tpl in YOUTUBE_API_QUERY_TEMPLATES]
+                if piracy else queries[:5]
+            )
+            if not ytdlp_ok:
+                api_queries = queries  # API is the only search source left
+            windows = _api_date_windows(date_from, date_to)
+        planned = [(q, w) for w in windows for q in api_queries]
         stop_reason = ""
         done = 0
         for q, (after, before) in planned:

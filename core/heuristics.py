@@ -51,6 +51,7 @@ def piracy_heuristic_score(
     catalog: Optional[dict] = None,
     channel_map: Optional[Dict[str, dict]] = None,  # kept for call compatibility; unused
     entity_name: str = "",
+    course_terms: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Score how much evidence there is that a video is a re-upload (0-100 + signals)."""
     catalog = catalog or {}
@@ -97,10 +98,17 @@ def piracy_heuristic_score(
         score += 10
         signals.append("piracy_title_kw")
 
+    blob = f"{title} {desc}".lower()
     name_l = (entity_name or "").strip().lower()
-    if name_l and name_l in f"{title} {desc}".lower():
+    if name_l and name_l in blob:
         score += 10
         signals.append("brand_mention")
+    for term in course_terms or []:
+        t = " ".join(str(term).split()).lower()
+        if len(t) >= 4 and t in blob:
+            score += 18
+            signals.append(f"course_mention:{term.strip()}")
+            break
 
     # Same title as an official video (re-titling aside, the cheapest strong signal)
     catalog_match = best_catalog_match(
@@ -162,6 +170,7 @@ def annotate_and_prioritize(
     channel_map: Optional[Dict[str, dict]] = None,
     drop_official: bool = True,
     entity_name: str = "",
+    course_terms: Optional[List[str]] = None,
 ) -> List[dict]:
     """Attach heuristic fields and sort by evidence (stable; never by popularity)."""
     from core import funnel
@@ -170,7 +179,9 @@ def annotate_and_prioritize(
     dropped_official: List[str] = []
 
     for v in videos:
-        h = piracy_heuristic_score(v, catalog=catalog, entity_name=entity_name)
+        h = piracy_heuristic_score(
+            v, catalog=catalog, entity_name=entity_name, course_terms=course_terms,
+        )
         if h["is_official"] and drop_official:
             dropped_official.append(v.get("video_id", ""))
             continue

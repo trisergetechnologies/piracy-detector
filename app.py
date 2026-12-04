@@ -189,9 +189,94 @@ def _benchmark_snapshot() -> dict:
         return {"recall": None, "note": "not measured yet - see scripts/benchmark.py"}
 
 
-def _scan_warnings(fn: funnel.Funnel, catalog: dict, wanted_catalog: bool) -> List[str]:
+def _empty_edtech() -> dict:
+    return {
+        "courses": [],
+        "teachers": [],
+        "queries": [],
+        "official_channel_id": "",
+        "official_channel_title": "",
+        "auto_channel": False,
+        "playlists": [],
+    }
+
+
+def _public_edtech(profile: Optional[dict]) -> dict:
+    profile = profile or {}
+    return {
+        "courses": list(profile.get("courses") or []),
+        "teachers": list(profile.get("teachers") or []),
+        "queries": list(profile.get("queries") or [])[:12],
+        "official_channel_id": profile.get("official_channel_id") or "",
+        "official_channel_title": profile.get("official_channel_title") or "",
+        "auto_channel": bool(profile.get("auto_channel")),
+    }
+
+
+def _match_official_channel(
+    entity_name: str,
+    official_channel_ids: Optional[List[str]],
+) -> tuple:
+    """Resolve the institution channel and its largest course playlists.
+
+    Playlist ids are returned so the catalog is real lectures, not only the
+    latest uploads. Subscriber count is not used.
+    """
+    from core.edtech_keywords import fetch_playlist_titles, find_official_channel
+
+    ids = [c.strip() for c in (official_channel_ids or []) if c and str(c).strip()]
+    profile = _empty_edtech()
+    if ids:
+        profile["official_channel_id"] = ids[0]
+    else:
+        found = find_official_channel(entity_name, yt_client)
+        if found:
+            ids = [found["channel_id"]]
+            profile["official_channel_id"] = found["channel_id"]
+            profile["official_channel_title"] = found.get("title") or ""
+            profile["auto_channel"] = True
+    playlists = fetch_playlist_titles(yt_client, ids[:2]) if ids else []
+    profile["playlists"] = playlists
+    extra_playlists: List[str] = []
+    for row in playlists:
+        if int(row.get("item_count") or 0) < 8:
+            continue
+        pid = row.get("playlist_id") or ""
+        if pid and pid not in extra_playlists:
+            extra_playlists.append(pid)
+        if len(extra_playlists) >= 4:
+            break
+    return ids, extra_playlists, profile
+
+
+def _learn_course_keywords(entity_name: str, catalog: Optional[dict], profile: dict) -> dict:
+    from core.edtech_keywords import course_search_queries, keywords_from_sources
+
+    titles = [e.get("title") or "" for e in (catalog or {}).get("entries") or []]
+    kw = keywords_from_sources(entity_name, profile.get("playlists") or [], titles)
+    profile = dict(profile)
+    profile["courses"] = kw["courses"]
+    profile["teachers"] = kw["teachers"]
+    profile["queries"] = course_search_queries(kw["courses"], kw["teachers"])
+    return profile
+
+
+def _telegram_terms(profile: dict) -> List[str]:
+    terms = list(profile.get("courses") or [])
+    for teacher in profile.get("teachers") or []:
+        terms.append(f"{teacher} sir")
+    return terms
+
+
+def _scan_warnings(
+    fn: funnel.Funnel,
+    catalog: dict,
+    wanted_catalog: bool,
+    edtech: Optional[dict] = None,
+) -> List[str]:
     """Plain-language reasons a scan may have missed content."""
     out: List[str] = []
+    edtech = edtech or {}
     errors = fn.errors
     if errors.get("llm_auth_or_billing") or errors.get("llm_skipped_breaker_open"):
         out.append(
@@ -204,7 +289,19 @@ def _scan_warnings(fn: funnel.Funnel, catalog: dict, wanted_catalog: bool) -> Li
     if wanted_catalog and not catalog.get("entries"):
         out.append("Official catalog is empty, so content matching (transcript/audio) could not run.")
     elif not wanted_catalog:
-        out.append("No official channel/playlist given: only metadata evidence was possible (weak tier).")
+        courses = edtech.get("courses") or []
+        if courses:
+            out.append(
+                "No official YouTube channel matched this name, so copies could not be checked "
+                "against real lectures. Search still used course names found next to the institution: "
+                + ", ".join(courses[:6]) + "."
+            )
+        else:
+            out.append(
+                "No official YouTube channel matched this name, and no course list could be learned. "
+                "Only the institution name was searched. Paste the official channel URL so lecture "
+                "titles can be learned and copies checked against them."
+            )
     if errors.get("transcript_rate_limited"):
         out.append(
             "YouTube rate-limited caption downloads (HTTP 429): some transcript checks were "
@@ -240,6 +337,29 @@ def _do_scan_work(
         fp_summary: dict = {"enabled": False, "matches": 0}
         want_defamatory = scan_type in ("both", "defamatory")
         want_piracy = scan_type in ("both", "piracy")
+        official_channel_ids = list(official_channel_ids or [])
+        official_playlist_ids = list(official_playlist_ids or [])
+        edtech_profile = _empty_edtech()
+        if want_piracy:
+            db.update_scan_progress(
+                scan_id,
+                "Learning courses and the official channel from the institution name...",
+            )
+            try:
+                official_channel_ids, extra_playlists, edtech_profile = _match_official_channel(
+                    entity_name, official_channel_ids
+                )
+                for pid in extra_playlists:
+                    if pid not in official_playlist_ids:
+                        official_playlist_ids.append(pid)
+                if edtech_profile.get("auto_channel"):
+                    fn.note("official_channel_auto", {
+                        "channel_id": edtech_profile.get("official_channel_id"),
+                        "title": edtech_profile.get("official_channel_title"),
+                    })
+            except Exception as exc:
+                logger.warning("Edtech channel match failed: %s", exc)
+                fn.error("edtech_channel", str(exc))
         wanted_catalog = bool(official_channel_ids or official_playlist_ids)
 
         # ----- Phase 0: Official catalog (rights-holder reference) -----
@@ -264,6 +384,24 @@ def _do_scan_work(
                 len(catalog.get("channel_ids") or []),
             )
 
+        if want_piracy:
+            try:
+                edtech_profile = _learn_course_keywords(entity_name, catalog, edtech_profile)
+                fn.note("edtech_keywords", {
+                    "courses": edtech_profile["courses"][:12],
+                    "teachers": edtech_profile["teachers"][:6],
+                    "query_count": len(edtech_profile["queries"]),
+                })
+                logger.info(
+                    "Edtech keywords: %d courses, %d teachers, %d queries",
+                    len(edtech_profile["courses"]),
+                    len(edtech_profile["teachers"]),
+                    len(edtech_profile["queries"]),
+                )
+            except Exception as exc:
+                logger.warning("Course keyword learning failed: %s", exc)
+                fn.error("edtech_keywords", str(exc))
+
         # ----- Feedback: confirmed hits widen the search set -----
         feedback = _feedback_from_confirmed(entity_name) if want_piracy else {"channels": [], "titles": []}
         known_all = list(known_channels or [])
@@ -271,7 +409,11 @@ def _do_scan_work(
         fn.note("feedback", {"channels": len(feedback["channels"]), "title_queries": len(feedback["titles"])})
 
         # ----- Phase 1: Discovery -----
-        db.update_scan_progress(scan_id, "Discovering videos (search + date-ordered + channel crawl)...")
+        learned = edtech_profile.get("courses") or []
+        discover_msg = "Discovering videos (course names first, then the institution name)..."
+        if learned:
+            discover_msg = "Searching courses: " + ", ".join(learned[:6]) + "..."
+        db.update_scan_progress(scan_id, discover_msg)
         raw_videos = discover_videos(
             entity_name=entity_name,
             entity_type=entity_type,
@@ -284,6 +426,7 @@ def _do_scan_work(
             catalog=catalog,
             enable_deep_crawl=enable_deep_crawl and want_piracy,
             extra_queries=feedback["titles"],
+            priority_queries=edtech_profile.get("queries") or None,
         )
         logger.info("Phase 1 complete: %d raw videos discovered", len(raw_videos))
 
@@ -294,8 +437,9 @@ def _do_scan_work(
                 "pirated_found": 0,
                 "legitimate_filtered": 0,
                 "catalog_videos": len(catalog.get("video_ids") or []),
-                "warnings": _scan_warnings(fn, catalog, wanted_catalog)
+                "warnings": _scan_warnings(fn, catalog, wanted_catalog, edtech_profile)
                 + ["No candidate videos were returned by any search source."],
+                "edtech": _public_edtech(edtech_profile),
                 "diagnostics": fn.compact(),
                 "benchmark": _benchmark_snapshot(),
             }
@@ -305,6 +449,7 @@ def _do_scan_work(
         # ----- Phase 1a: rank by evidence BEFORE any cut (never by discovery order) -----
         raw_videos = annotate_and_prioritize(
             raw_videos, catalog=catalog, drop_official=want_piracy, entity_name=entity_name,
+            course_terms=edtech_profile.get("courses") or None,
         )
         if len(raw_videos) > ENRICH_MAX_VIDEOS:
             fn.drop_many([v["video_id"] for v in raw_videos[ENRICH_MAX_VIDEOS:]], "cap", "enrich_cap")
@@ -368,6 +513,7 @@ def _do_scan_work(
         db.update_scan_progress(scan_id, "Ranking candidates by evidence (titles, durations, links)...")
         raw_videos = annotate_and_prioritize(
             raw_videos, catalog=catalog, drop_official=want_piracy, entity_name=entity_name,
+            course_terms=edtech_profile.get("courses") or None,
         )
         if len(raw_videos) > max_results:
             for v in raw_videos[max_results:]:
@@ -546,8 +692,9 @@ def _do_scan_work(
             "telegram_seeds_harvested": tg_seed_count,
             "new_alerts": alerts_created,
             "tiers": {**tiers, "weak_below_threshold": weak_not_saved},
-            "warnings": _scan_warnings(fn, catalog, wanted_catalog) if want_piracy else [],
+            "warnings": _scan_warnings(fn, catalog, wanted_catalog, edtech_profile) if want_piracy else [],
             "diagnostics": fn.compact(),
+            "edtech": _public_edtech(edtech_profile) if want_piracy else {},
         }
         if not pirated and want_piracy:
             summary["benchmark"] = _benchmark_snapshot()
@@ -596,8 +743,24 @@ def _do_telegram_scan_work(
                 manual_seeds = [manual_seeds]
             manual_seeds = list(manual_seeds or []) + feedback["telegram"]
 
-        # Official catalog: titles + durations are matched against posted files even
-        # when audio fingerprinting is off.
+        # Same course list as YouTube: learned from the institution name, then
+        # used as Telegram channel-search terms. File names are still matched
+        # against the official catalog.
+        official_channel_ids = list(official_channel_ids or [])
+        official_playlist_ids = list(official_playlist_ids or [])
+        edtech_profile = _empty_edtech()
+        db.update_scan_progress(scan_id, "Learning course names for Telegram search...")
+        try:
+            official_channel_ids, extra_playlists, edtech_profile = _match_official_channel(
+                entity_name, official_channel_ids
+            )
+            for pid in extra_playlists:
+                if pid not in official_playlist_ids:
+                    official_playlist_ids.append(pid)
+        except Exception as exc:
+            logger.warning("Edtech channel match failed: %s", exc)
+            fn.error("edtech_channel", str(exc))
+
         catalog: Optional[dict] = None
         catalog_fp_index: List[dict] = []
         if official_channel_ids or official_playlist_ids:
@@ -610,6 +773,15 @@ def _do_telegram_scan_work(
             if enable_fingerprinting and FINGERPRINT_ENABLED and catalog.get("entries"):
                 db.update_scan_progress(scan_id, "Building official fingerprint index for TG media...")
                 catalog_fp_index = build_catalog_fingerprints(catalog)
+        try:
+            edtech_profile = _learn_course_keywords(entity_name, catalog, edtech_profile)
+            fn.note("edtech_keywords", {
+                "courses": edtech_profile["courses"][:12],
+                "teachers": edtech_profile["teachers"][:6],
+            })
+        except Exception as exc:
+            logger.warning("Course keyword learning failed: %s", exc)
+            fn.error("edtech_keywords", str(exc))
 
         def _prog(msg: str) -> None:
             db.update_scan_progress(scan_id, msg)
@@ -623,6 +795,7 @@ def _do_telegram_scan_work(
             official_telegram=official_telegram,
             progress_cb=_prog,
             catalog=catalog,
+            extra_terms=_telegram_terms(edtech_profile),
         )
 
         if result.get("seeds"):
@@ -683,7 +856,9 @@ def _do_telegram_scan_work(
         fn.stage("verified", stats.get("fingerprint_matches", 0))
         fn.stage("confirmed", tiers["confirmed"])
         fn.stage("flagged", saved)
-        warnings = _scan_warnings(fn, catalog or {}, bool(official_channel_ids or official_playlist_ids))
+        warnings = _scan_warnings(
+            fn, catalog or {}, bool(official_channel_ids or official_playlist_ids), edtech_profile
+        )
         if result.get("warning"):
             warnings.append(result["warning"])
 
@@ -698,6 +873,8 @@ def _do_telegram_scan_work(
             "tiers": {**tiers, "weak_below_threshold": max(len(hits) - saved, 0)},
             "warnings": warnings,
             "diagnostics": fn.compact(),
+            "catalog_videos": len((catalog or {}).get("video_ids") or []),
+            "edtech": _public_edtech(edtech_profile),
             "telegram": {
                 "seeds": len(result.get("seeds") or []),
                 "discovered_seeds": len(result.get("discovered_seeds") or []),
@@ -820,10 +997,10 @@ def _serialize_video(v: dict) -> dict:
     return {
         "video_id": v.get("video_id"),
         "title": v.get("title"),
-        "url": f"https://www.youtube.com/watch?v={v.get('video_id', '')}",
+        "url": v.get("url") or f"https://www.youtube.com/watch?v={v.get('video_id', '')}",
         "channel_title": v.get("channel_title"),
         "channel_id": v.get("channel_id"),
-        "channel_url": f"https://www.youtube.com/channel/{v.get('channel_id', '')}",
+        "channel_url": v.get("channel_url") or f"https://www.youtube.com/channel/{v.get('channel_id', '')}",
         "published_at": v.get("published_at"),
         "views": v.get("view_count"),
         "likes": v.get("like_count"),

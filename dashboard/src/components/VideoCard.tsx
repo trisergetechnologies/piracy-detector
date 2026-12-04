@@ -99,9 +99,18 @@ export default function VideoCard({ video }: { video: DetectedVideo }) {
           </span>
         </div>
 
+        {video.catalog_match?.official_title && (
+          <p className="text-xs text-gray-700 dark:text-gray-300">
+            Official lecture: {video.catalog_match.official_title}
+            {video.catalog_match.similarity
+              ? ` (${Math.round(video.catalog_match.similarity * 100)}% title overlap)`
+              : ""}
+          </p>
+        )}
+
         {/* Reason */}
         {video.reason && (
-          <p className="text-xs italic text-gray-500 dark:text-gray-400 line-clamp-2">
+          <p className="text-xs italic text-gray-500 dark:text-gray-400 line-clamp-4">
             {video.reason}
           </p>
         )}
@@ -113,7 +122,8 @@ export default function VideoCard({ video }: { video: DetectedVideo }) {
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
         >
-          Open on YouTube <OpenInNewIcon sx={{ fontSize: 12 }} />
+          {video.platform === "telegram" ? "Open on Telegram" : "Open on YouTube"}{" "}
+          <OpenInNewIcon sx={{ fontSize: 12 }} />
         </a>
       </div>
     </div>

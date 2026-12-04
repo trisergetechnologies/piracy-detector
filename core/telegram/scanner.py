@@ -126,8 +126,12 @@ def _entity_terms(entity_name: str, extra: Optional[List[str]] = None) -> List[s
     return out
 
 
-def search_queries(entity_name: str) -> List[str]:
-    """Query variants for Telegram's public channel search."""
+def search_queries(entity_name: str, extra_terms: Optional[List[str]] = None) -> List[str]:
+    """Query variants for Telegram's public channel search.
+
+    Course and batch names are searched first (dumps are titled with those,
+    not the institution). With no extra terms the brand list is unchanged.
+    """
     name = " ".join((entity_name or "").split())
     if not name:
         return []
@@ -137,13 +141,30 @@ def search_queries(entity_name: str) -> List[str]:
             break
         if t.lower() != name.lower():
             bases.append(t)
-    out: List[str] = []
+    brand: List[str] = []
     for suffix in TELEGRAM_SEARCH_SUFFIXES:  # breadth first: every base, then next suffix
         for base in bases:
             q = f"{base} {suffix}".strip()
-            if q.lower() not in (x.lower() for x in out):
-                out.append(q)
-    return out[: max(TELEGRAM_MAX_SEARCH_QUERIES, 0)]
+            if q.lower() not in (x.lower() for x in brand):
+                brand.append(q)
+
+    course_qs: List[str] = []
+    for raw in extra_terms or []:
+        course = " ".join(str(raw).split())
+        if len(course) < 4 or course.lower() == name.lower():
+            continue
+        for suffix in ("", "free", "lectures"):
+            q = f"{course} {suffix}".strip()
+            if q.lower() not in (x.lower() for x in course_qs):
+                course_qs.append(q)
+
+    cap = max(TELEGRAM_MAX_SEARCH_QUERIES, 0)
+    if not course_qs:
+        return brand[:cap]
+    # Keep room for the brand; course names still go first.
+    course_qs = course_qs[: max(cap // 2, 1)]
+    merged = course_qs + [q for q in brand if q.lower() not in (x.lower() for x in course_qs)]
+    return merged[:cap]
 
 
 def media_catalog_match(media: Optional[dict], text: str, catalog: Optional[dict]) -> Dict[str, Any]:
@@ -290,6 +311,7 @@ async def _scan_async(
     official_usernames: Optional[set] = None,
     progress_cb: ProgressCb = None,
     catalog: Optional[dict] = None,
+    extra_terms: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     fn = funnel.current()
     client = _build_client()
@@ -327,14 +349,14 @@ async def _scan_async(
                 "stats": stats,
             }
 
-        terms = _entity_terms(entity_name)
+        terms = _entity_terms(entity_name, extra=extra_terms)
         terms_l = [t.lower() for t in terms]
         media_budget = TELEGRAM_MAX_MEDIA_FINGERPRINTS if enable_fingerprinting else 0
         flood: Optional[FloodStop] = None
 
         # ---- Discovery: Telegram's public channel search, with query variants
         found: List[dict] = []
-        for q in search_queries(entity_name):
+        for q in search_queries(entity_name, extra_terms=extra_terms):
             _progress(progress_cb, f"Telegram: searching public channels for '{q}'")
             try:
                 res = await search_public_channels(client, q)
@@ -685,6 +707,7 @@ def run_telegram_scan(
     official_telegram: Optional[Any] = None,
     progress_cb: ProgressCb = None,
     catalog: Optional[dict] = None,
+    extra_terms: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Sync entrypoint for Flask workers.
 
@@ -742,6 +765,7 @@ def run_telegram_scan(
             official_usernames=official,
             progress_cb=progress_cb,
             catalog=catalog,
+            extra_terms=extra_terms,
         )
     )
     result["mode"] = "full"

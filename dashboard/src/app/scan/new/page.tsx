@@ -43,8 +43,8 @@ export default function NewScanPage() {
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [entityName, setEntityName] = useState("");
-  const [entityType, setEntityType] = useState<ScanParams["entity_type"]>("generic");
-  const [scanType, setScanType] = useState<ScanParams["scan_type"]>("both");
+  const [entityType, setEntityType] = useState<ScanParams["entity_type"]>("educator");
+  const [scanType, setScanType] = useState<ScanParams["scan_type"]>("piracy");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [maxResults, setMaxResults] = useState(200);
@@ -155,14 +155,19 @@ export default function NewScanPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">New Scan</h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Configure and run a content detection scan
+          Edtech piracy scan. Enter the institution only. Courses, batches and
+          teacher names are learned from its public channel, then searched on
+          YouTube. A copy is a strong hit when it matches an official lecture
+          (title, duration, captions or audio). A keyword mention alone stays a
+          weaker lead.
         </p>
       </div>
 
       <div className="card max-w-2xl space-y-6">
         <TextField
           label="Entity Name"
-          placeholder="e.g. John Doe, Physics Wallah"
+          placeholder="e.g. Physics Wallah, Sharma Commerce Classes"
+          helperText="The course list is learned automatically. Paste a channel below only if the match is wrong."
           fullWidth
           required
           value={entityName}
@@ -349,12 +354,13 @@ export default function NewScanPage() {
         <div className="space-y-3 rounded-lg border border-dashed border-gray-300 p-4 dark:border-gray-600">
           <div>
             <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">
-              Phase A/B – Official catalog (required for fingerprint proof)
+              Official channel (optional)
             </p>
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Paste the creator&apos;s official YouTube channel IDs / playlist IDs.
-              We exclude their uploads, match titles, and fingerprint audio against
-              this library so low-view re-uploads can be proven — not just guessed.
+              Leave this empty and the scan matches the institution name to its
+              YouTube channel, reads playlist titles as course names, and compares
+              suspects to those lectures. Paste a channel or playlist URL when
+              the institution has no obvious channel, or the automatic match is wrong.
             </p>
           </div>
           <TextField
