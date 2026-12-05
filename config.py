@@ -504,6 +504,10 @@ TELEGRAM_TERM_STOPWORDS = {
     "by", "the", "and", "for", "sir", "mam", "maam", "dr", "of", "with", "official",
     "academy", "classes", "class", "education", "educators", "institute", "coaching",
     "excellence", "tutorials", "study", "learning", "grow", "finance", "commerce",
+    # Broadcast words. "KD LIVE" must not be searched as the channel name "LIVE".
+    "live", "lives", "days", "day", "daily", "current", "affairs", "mock", "test",
+    "tests", "challenge", "selection", "update", "updates", "news", "analysis",
+    "today", "hindi",
 }
 
 # Only include confirmed hits in takedown packs by default (pending still optional)

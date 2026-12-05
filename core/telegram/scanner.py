@@ -126,6 +126,19 @@ def _entity_terms(entity_name: str, extra: Optional[List[str]] = None) -> List[s
     return out
 
 
+def _course_query_ok(course: str) -> bool:
+    """A Telegram course query needs a real name, not one leftover word like Days or LIVE."""
+    tokens = [t for t in re.split(r"\s+", (course or "").lower()) if t]
+    if not tokens:
+        return False
+    meaningful = [t for t in tokens if t not in TELEGRAM_TERM_STOPWORDS and len(t) >= 4]
+    if not meaningful:
+        return False
+    if len(tokens) == 1 and len(tokens[0]) < 6:
+        return False
+    return True
+
+
 def search_queries(entity_name: str, extra_terms: Optional[List[str]] = None) -> List[str]:
     """Query variants for Telegram's public channel search.
 
@@ -151,7 +164,7 @@ def search_queries(entity_name: str, extra_terms: Optional[List[str]] = None) ->
     course_qs: List[str] = []
     for raw in extra_terms or []:
         course = " ".join(str(raw).split())
-        if len(course) < 4 or course.lower() == name.lower():
+        if len(course) < 4 or course.lower() == name.lower() or not _course_query_ok(course):
             continue
         for suffix in ("", "free", "lectures"):
             q = f"{course} {suffix}".strip()
@@ -376,6 +389,21 @@ async def _scan_async(
             found.extend(new)
             await asyncio.sleep(TELEGRAM_SEARCH_DELAY_SECONDS)
         stats["search_channels_found"] = len(found)
+        # Read channels whose name contains the brand before channels found
+        # by a loose course word. Otherwise "Days" fills the crawl.
+        brand_low = name.lower() if (name := " ".join((entity_name or "").split())) else ""
+        brand_compact = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", brand_low)
+
+        def _brand_rank(seed: dict) -> int:
+            blob = f"{seed.get('title') or ''} {seed.get('value') or ''}".lower()
+            compact = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", blob)
+            if brand_low and brand_low in blob:
+                return 0
+            if len(brand_compact) >= 5 and brand_compact in compact:
+                return 0
+            return 1
+
+        found.sort(key=_brand_rank)
         discovered_seeds.extend(found)
 
         queue = order_seeds(merge_seed_lists(seeds, found), state)

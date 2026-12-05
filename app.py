@@ -954,9 +954,20 @@ def _do_telegram_scan_work(
                 official_channel_ids=official_channel_ids,
                 official_playlist_ids=official_playlist_ids,
             )
+            from core.ytdlp_opts import cookie_opts
             if enable_fingerprinting and FINGERPRINT_ENABLED and catalog.get("entries"):
-                db.update_scan_progress(scan_id, "Building official fingerprint index for TG media...")
-                catalog_fp_index = build_catalog_fingerprints(catalog)
+                if cookie_opts():
+                    db.update_scan_progress(scan_id, "Building official fingerprint index for TG media...")
+                    catalog_fp_index = build_catalog_fingerprints(catalog)
+                else:
+                    logger.info(
+                        "Skipping audio fingerprints: set YOUTUBE_COOKIES_FILE. "
+                        "Title and duration matching still run."
+                    )
+                    db.update_scan_progress(
+                        scan_id,
+                        "YouTube cookies not set; matching Telegram files by title and duration...",
+                    )
         try:
             edtech_profile = _learn_course_keywords(entity_name, catalog, edtech_profile)
             fn.note("edtech_keywords", {

@@ -120,6 +120,24 @@ def test_inexact_channel_title_is_not_adopted(monkeypatch):
     assert len(calls) == 1
 
 
+def test_kd_live_is_not_searched_as_the_word_live():
+    terms = [t.lower() for t in scanner._entity_terms("KD LIVE")]
+    assert "live" not in terms
+    assert "kd live" in terms
+    qs = scanner.search_queries(
+        "KD LIVE",
+        extra_terms=["Days", "LIVE", "Daily Current Affairs", "Arjuna JEE 2026"],
+    )
+    lowered = [q.lower() for q in qs]
+    assert qs[0] == "Arjuna JEE 2026"
+    assert "kd live" in lowered
+    assert "live" not in lowered
+    assert "live free" not in lowered
+    assert "days" not in lowered
+    assert "days free" not in lowered
+    assert "daily current affairs" not in lowered
+
+
 def test_telegram_searches_the_course_before_the_brand():
     plain = scanner.search_queries("Physics Wallah")
     assert plain[0] == "Physics Wallah"
