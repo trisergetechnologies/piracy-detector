@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import FINGERPRINT_CACHE_DIR, FINGERPRINT_SAMPLE_SECONDS
+from core.ytdlp_opts import cookie_opts
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ def download_audio_sample(
         "postprocessor_args": {
             "ffmpeg": ["-ac", "1", "-ar", "16000"],
         },
+        **cookie_opts(),
     }
 
     try:
@@ -83,7 +85,10 @@ def download_audio_sample(
                 break
         if not produced or not os.path.exists(produced):
             # Sometimes extract leaves m4a/webm if ffmpeg missing
-            logger.warning("No WAV produced for %s (is ffmpeg installed?)", video_id)
+            logger.warning(
+                "No WAV produced for %s. YouTube blocked the download, or ffmpeg could not decode it.",
+                video_id,
+            )
             return None
 
         shutil.move(produced, str(out_path))

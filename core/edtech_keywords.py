@@ -322,12 +322,15 @@ def _ytdlp_channels(query: str, limit: int = 8) -> List[dict]:
         + "&sp="
         + _CHANNEL_FILTER
     )
+    from core.ytdlp_opts import cookie_opts
+
     opts = {
         "extract_flat": True,
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "ignoreerrors": True,
+        **cookie_opts(),
     }
     out: List[dict] = []
     try:

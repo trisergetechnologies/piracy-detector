@@ -168,12 +168,15 @@ def search_ytdlp(
 
     import yt_dlp
 
+    from core.ytdlp_opts import cookie_opts
+
     ydl_opts: Dict[str, Any] = {
         "extract_flat": True,
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "ignoreerrors": True,
+        **cookie_opts(),
     }
 
     if date_from or date_to:

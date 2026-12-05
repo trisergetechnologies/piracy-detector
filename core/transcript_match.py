@@ -224,7 +224,12 @@ def fetch_segments(video_id: str) -> Tuple[List[Segment], str, str]:
     if rate_limited():
         return [], "", "rate_limited"
 
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+    from core.ytdlp_opts import cookie_opts
+
+    opts = {
+        "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+        **cookie_opts(),
+    }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)

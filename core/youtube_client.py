@@ -91,8 +91,10 @@ def _resolve_channel_via_ytdlp(url: str) -> Optional[str]:
     try:
         import yt_dlp
 
+        from core.ytdlp_opts import cookie_opts
+
         opts = {"quiet": True, "no_warnings": True, "extract_flat": True,
-                "playlist_items": "0", "skip_download": True}
+                "playlist_items": "0", "skip_download": True, **cookie_opts()}
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False) or {}
         cid = info.get("channel_id") or info.get("uploader_id") or ""

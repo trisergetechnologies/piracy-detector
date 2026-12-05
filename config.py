@@ -289,6 +289,10 @@ FINGERPRINT_ENABLED = os.environ.get("FINGERPRINT_ENABLED", "true").lower() in (
     "1", "true", "yes",
 )
 
+# Netscape cookies.txt exported from a browser logged into YouTube.
+# Datacenter IPs are blocked with "Sign in to confirm you're not a bot" without it.
+YOUTUBE_COOKIES_FILE = os.environ.get("YOUTUBE_COOKIES_FILE", "").strip()
+
 # How many seconds of audio to sample from the start of each video.
 FINGERPRINT_SAMPLE_SECONDS = int(os.environ.get("FINGERPRINT_SAMPLE_SECONDS", "90"))
 
