@@ -70,7 +70,7 @@ export default function TelegramScanPage() {
     }
     const t = setTimeout(() => {
       getTelegramSeeds(entityName.trim(), 1)
-        .then((r) => setStoredSeedCount(r.total ?? r.seeds?.length || 0))
+        .then((r) => setStoredSeedCount(r.total ?? (r.seeds?.length || 0)))
         .catch(() => setStoredSeedCount(0));
     }, 400);
     return () => clearTimeout(t);
