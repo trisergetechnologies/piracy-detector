@@ -44,6 +44,7 @@ GET  /health               – service health
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -117,10 +118,9 @@ CORS(app, supports_credentials=True)
 def _session_secret() -> str:
     if config.SECRET_KEY:
         return config.SECRET_KEY
-    if config.AUTH_PASSWORD_HASH:
-        return hashlib.sha256(
-            b"piracy-session:" + config.AUTH_PASSWORD_HASH.encode()
-        ).hexdigest()
+    material = config.AUTH_PASSWORD_HASH or config.AUTH_PASSWORD
+    if material:
+        return hashlib.sha256(b"piracy-session:" + material.encode()).hexdigest()
     return hashlib.sha256(os.urandom(32)).hexdigest()
 
 
@@ -143,7 +143,28 @@ _PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout"}
 
 
 def _auth_configured() -> bool:
-    return bool(config.AUTH_EMAIL and config.AUTH_PASSWORD_HASH)
+    return bool(config.AUTH_EMAIL and (config.AUTH_PASSWORD or config.AUTH_PASSWORD_HASH))
+
+
+def _password_matches(typed: str) -> bool:
+    """True when the typed password matches AUTH_PASSWORD or a real hash.
+
+    A plain password saved in AUTH_PASSWORD_HASH (no hash method) is accepted
+    so a mistaken seed still signs in.
+    """
+    plain = config.AUTH_PASSWORD or ""
+    if plain and hmac.compare_digest(plain, typed):
+        return True
+    stored = config.AUTH_PASSWORD_HASH or ""
+    if not stored:
+        return False
+    try:
+        if check_password_hash(stored, typed):
+            return True
+    except (TypeError, ValueError):
+        if ":" not in stored and hmac.compare_digest(stored, typed):
+            return True
+    return False
 
 
 def _client_ip() -> str:
@@ -184,7 +205,7 @@ def _require_login():
     if not _auth_configured():
         return jsonify({
             "ok": False,
-            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD in the server .env, then restart piracy-api.",
         }), 503
     if session.get("user") != config.AUTH_EMAIL:
         return jsonify({"ok": False, "error": "Login required"}), 401
@@ -1575,7 +1596,7 @@ def auth_login():
     if not _auth_configured():
         return jsonify({
             "ok": False,
-            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD in the server .env, then restart piracy-api.",
         }), 503
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
@@ -1586,11 +1607,7 @@ def auth_login():
             "ok": False,
             "error": "Too many attempts. Try again in a few minutes.",
         }), 429
-    try:
-        password_ok = check_password_hash(config.AUTH_PASSWORD_HASH, password)
-    except (TypeError, ValueError):
-        password_ok = False
-    if email != config.AUTH_EMAIL or not password_ok:
+    if email != config.AUTH_EMAIL or not _password_matches(password):
         _login_failed(ip)
         return jsonify({"ok": False, "error": "Invalid email or password"}), 401
     _login_succeeded(ip)
@@ -1611,7 +1628,7 @@ def auth_me():
     if not _auth_configured():
         return jsonify({
             "ok": False,
-            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD in the server .env, then restart piracy-api.",
         }), 503
     if session.get("user") != config.AUTH_EMAIL:
         return jsonify({"ok": False, "error": "Login required"}), 401

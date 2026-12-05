@@ -8,6 +8,7 @@ def _client(monkeypatch):
     import config
 
     monkeypatch.setattr(config, "AUTH_EMAIL", "ops@example.com")
+    monkeypatch.setattr(config, "AUTH_PASSWORD", "")
     monkeypatch.setattr(config, "AUTH_PASSWORD_HASH", generate_password_hash("s3cret"))
     app.app.config["SESSION_COOKIE_SECURE"] = False
     return app.app.test_client()
@@ -81,11 +82,25 @@ def test_results_return_one_page(monkeypatch):
     assert all(v["classification"] == "PIRATED" for v in body["detected_videos"])
 
 
+def test_plain_password_signs_in(monkeypatch):
+    import app
+    import config
+
+    monkeypatch.setattr(config, "AUTH_EMAIL", "admin@gmail.com")
+    monkeypatch.setattr(config, "AUTH_PASSWORD", "letmein")
+    monkeypatch.setattr(config, "AUTH_PASSWORD_HASH", "letmein")
+    app.app.config["SESSION_COOKIE_SECURE"] = False
+    client = app.app.test_client()
+    ok = client.post("/auth/login", json={"email": "admin@gmail.com", "password": "letmein"})
+    assert ok.status_code == 200, ok.get_json()
+
+
 def test_unconfigured_auth_blocks_data(monkeypatch):
     import app
     import config
 
     monkeypatch.setattr(config, "AUTH_EMAIL", "")
+    monkeypatch.setattr(config, "AUTH_PASSWORD", "")
     monkeypatch.setattr(config, "AUTH_PASSWORD_HASH", "")
     response = app.app.test_client().get("/history")
     assert response.status_code == 503

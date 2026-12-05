@@ -512,6 +512,8 @@ TAKEDOWN_REQUIRE_CONFIRMED = os.environ.get(
 # =============================================================================
 
 AUTH_EMAIL = os.environ.get("AUTH_EMAIL", "").strip().lower()
+# Plain password for the one seeded operator. Prefer this over a hash.
+AUTH_PASSWORD = os.environ.get("AUTH_PASSWORD", "")
 AUTH_PASSWORD_HASH = os.environ.get("AUTH_PASSWORD_HASH", "").strip()
 SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
 # Secure cookies on the public HTTPS site. Set false only for local HTTP.
