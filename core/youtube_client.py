@@ -77,6 +77,20 @@ def parse_channel_ref(ref: str) -> tuple:
     return "name", ref if re.fullmatch(r"[\w.\-]+", ref) else ""
 
 
+def is_resolvable_channel_ref(ref: str) -> bool:
+    """True for a UC id, @handle, or channel URL.
+
+    A display name such as 'KD Live' is not a channel id. Passing it to
+    channels.list returns 'Channel not found' and the real channel stays in
+    the suspect list.
+    """
+    low = (ref or "").strip().lower()
+    if not low or "t.me/" in low or "telegram." in low:
+        return False
+    kind, value = parse_channel_ref(ref)
+    return bool(value) and kind in ("id", "handle", "user", "name")
+
+
 def parse_playlist_ref(ref: str) -> str:
     """Accept a playlist id or URL containing list=… and return the id ('' if none)."""
     ref = (ref or "").strip()

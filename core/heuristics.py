@@ -22,6 +22,7 @@ from config import (
     PIRACY_TITLE_KEYWORDS,
 )
 from core.catalog import best_catalog_match
+from core.edtech_keywords import channel_matches_known
 from core.youtube_client import safe_int
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,10 @@ def piracy_heuristic_score(
     signals: List[str] = []
     score = 0.0
 
-    if vid in official_ids or channel_id in official_channels:
+    channel_title = video.get("channel_title") or ""
+    if vid in official_ids or channel_id in official_channels or channel_matches_known(
+        entity_name, channel_title, catalog.get("channel_titles"),
+    ):
         return {
             "heuristic_score": 0.0,
             "is_official": True,

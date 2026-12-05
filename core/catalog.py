@@ -169,6 +169,7 @@ def ingest_official_catalog(
         "title_index": title_index,
         "duration_map": duration_map,
         "unresolved": unresolved,
+        "channel_titles": {e.get("channel_title") for e in entries if e.get("channel_title")},
     }
 
 

@@ -6,10 +6,10 @@ from core.catalog import catalog_derived_queries, normalize_title, title_tokens
 from core.fingerprint import fingerprint_similarity
 from core.fingerprint_match import match_against_catalog
 from core.heuristics import annotate_and_prioritize, piracy_heuristic_score
-from core.scorer import compute_final_score, piracy_evidence
+from core.scorer import compute_final_score, keep_piracy_hit, piracy_evidence
 from core.search_engine import expand_piracy_queries, name_variants
 from core.transcript_match import build_sketch, compare_sketches, parse_json3, parse_vtt, tier_for
-from core.youtube_client import parse_channel_ref, parse_playlist_ref
+from core.youtube_client import is_resolvable_channel_ref, parse_channel_ref, parse_playlist_ref
 
 OFFICIAL_ID = "off00000001"
 
@@ -29,6 +29,13 @@ def _catalog():
 
 
 # ---------------------------------------------------------------- references
+
+
+def test_a_display_name_is_not_a_channel_id():
+    assert is_resolvable_channel_ref("UC" + "a" * 22)
+    assert is_resolvable_channel_ref("https://www.youtube.com/@kdive")
+    assert not is_resolvable_channel_ref("Kd live")
+    assert not is_resolvable_channel_ref("https://t.me/kdlive")
 
 
 def test_channel_refs_accept_handles_and_urls():
@@ -167,6 +174,45 @@ def test_funnel_redacts_api_keys():
 def test_retitled_copy_gets_duration_signal():
     h = piracy_heuristic_score(_video(title="Lec 4 full"), _catalog())
     assert f"duration_equals_official:{OFFICIAL_ID}" in h["signals"]
+
+
+def test_official_channel_name_is_dropped_even_without_its_id():
+    cat = _catalog()
+    vids = [
+        _video(video_id="own00000001", channel_title="KD Live"),
+        _video(video_id="own00000002", channel_title="KDLive"),
+        _video(video_id="leak0000001", channel_title="KD Live leaked"),
+    ]
+    ranked = annotate_and_prioritize(vids, catalog=cat, entity_name="KD Live")
+    ids = [v["video_id"] for v in ranked]
+    assert "own00000001" not in ids
+    assert "own00000002" not in ids
+    assert "leak0000001" in ids
+
+
+def test_weak_title_on_a_large_channel_is_not_saved():
+    cat = _exam_catalog()
+    title = "UP TGT PGT 2026 Current Affairs Special Ellipse Conic Section"
+    video = _video(title=title, duration_seconds=999, channel_title="Other Institute", view_count=800_000)
+    video["heuristic"] = piracy_heuristic_score(video, cat, entity_name="KD Live")
+    evidence = piracy_evidence(video, {"llm_error": True})
+    video["score_result"] = {"classification": "PIRATED", "reason": f"{evidence['tier'].upper()}: {evidence['reason']}"}
+    big = {"statistics": {"subscriberCount": "500000"}, "snippet": {"title": "Other Institute"}}
+    assert keep_piracy_hit(video, "KD Live", big) == (False, "weak_without_copy_measure")
+
+    video["view_count"] = 40
+    small = {"statistics": {"subscriberCount": "1200"}, "snippet": {"title": "Notes Dump"}}
+    assert keep_piracy_hit(video, "KD Live", small) == (True, "")
+
+
+def test_same_title_and_duration_on_another_channel_is_kept():
+    video = _video(channel_title="Night Class", view_count=900_000)
+    video["heuristic"] = piracy_heuristic_score(video, _catalog(), entity_name="KD Live")
+    video["score_result"] = {"classification": "PIRATED", "reason": "LIKELY: same title and duration"}
+    big = {"statistics": {"subscriberCount": "800000"}, "snippet": {"title": "Night Class"}}
+    assert keep_piracy_hit(video, "KD Live", big)[0] is True
+    video["channel_title"] = "KD Live"
+    assert keep_piracy_hit(video, "KD Live", big) == (False, "official_channel")
 
 
 def test_ranking_puts_evidence_first_and_drops_official():

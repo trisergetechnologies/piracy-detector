@@ -38,6 +38,7 @@ from config import (
 )
 from core import funnel
 from core.catalog import best_catalog_match, title_tokens
+from core.edtech_keywords import channel_is_official
 from core.heuristics import durations_match
 from core.telegram.client import (
     FloodStop,
@@ -485,7 +486,7 @@ async def _scan_async(
             # scan was given as official are skipped.
             is_official = is_official_telegram_channel(
                 official_usernames, seed=seed, meta=meta
-            )
+            ) or channel_is_official(entity_name, meta.get("title") or "")
             if is_official:
                 _progress(
                     progress_cb,

@@ -30,7 +30,11 @@ from config import (
 )
 from core import funnel
 from core.catalog import catalog_derived_queries
-from core.edtech_keywords import course_search_queries, keywords_from_sources
+from core.edtech_keywords import (
+    channel_matches_known,
+    course_search_queries,
+    keywords_from_sources,
+)
 from core.heuristics import select_channels_for_deep_crawl
 
 logger = logging.getLogger(__name__)
@@ -487,6 +491,7 @@ def discover_videos(
     piracy = scan_type in ("both", "piracy")
     official_video_ids: Set[str] = set(catalog.get("video_ids") or set())
     official_channel_ids: Set[str] = set(catalog.get("channel_ids") or set())
+    official_titles = catalog.get("channel_titles") or set()
 
     priority: List[str] = []
     seen_priority: Set[str] = set()
@@ -524,9 +529,10 @@ def discover_videos(
             vid = v.get("video_id")
             if not vid:
                 continue
-            if vid in official_video_ids or (
+            owned = vid in official_video_ids or (
                 v.get("channel_id") and v["channel_id"] in official_channel_ids
-            ):
+            ) or channel_matches_known(entity_name, v.get("channel_title") or "", official_titles)
+            if owned:
                 # The rights-holder's own upload: never a suspect.
                 if vid not in official_seen:
                     official_seen.add(vid)

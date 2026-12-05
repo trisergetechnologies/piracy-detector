@@ -88,7 +88,7 @@ from core.monitor import (
     filter_truly_new_hits,
     start_scheduler,
 )
-from core.scorer import score_videos
+from core.scorer import keep_piracy_hit, score_videos
 from core.search_engine import discover_videos
 from core.telegram.client import telegram_status
 from core.telegram.scanner import run_telegram_scan
@@ -364,14 +364,45 @@ def _match_official_channel(
     """
     from config import OFFICIAL_CHANNEL_LIMIT
     from core.edtech_keywords import fetch_playlist_titles, find_official_channels
+    from core.youtube_client import is_resolvable_channel_ref, parse_channel_ref
 
     supplied = [c.strip() for c in (official_channel_ids or []) if c and str(c).strip()]
-    ids = [c for c in supplied if _is_youtube_channel_ref(c)]
     profile = _empty_edtech()
-    profile["skipped_refs"] = [c for c in supplied if c not in ids]
+    profile["skipped_refs"] = [c for c in supplied if not _is_youtube_channel_ref(c)]
+    # A typed name ("KD Live") is not a channel id. Resolve handles and URLs,
+    # and let the name search below find the real channel.
+    ids: List[str] = []
+    name_hints: List[str] = []
+    for ref in supplied:
+        if not _is_youtube_channel_ref(ref):
+            continue
+        if is_resolvable_channel_ref(ref):
+            kind, value = parse_channel_ref(ref)
+            cid = value if kind == "id" else None
+            if not cid and yt_client is not None:
+                try:
+                    cid = yt_client.resolve_channel_id(ref)
+                except Exception as exc:
+                    logger.info("Official channel resolve failed for %s: %s", ref, exc)
+            if cid and cid not in ids:
+                ids.append(cid)
+            elif ref not in name_hints:
+                name_hints.append(ref)
+        else:
+            name_hints.append(ref)
     discovered = find_official_channels(
         entity_name, yt_client, limit=OFFICIAL_CHANNEL_LIMIT,
     )
+    entity_key = " ".join((entity_name or "").lower().split())
+    seen = {ch.get("channel_id") for ch in discovered}
+    for hint in name_hints:
+        if " ".join(hint.lower().split()) == entity_key:
+            continue
+        for ch in find_official_channels(hint, yt_client, limit=2):
+            cid = ch.get("channel_id") or ""
+            if cid and cid not in seen:
+                seen.add(cid)
+                discovered.append(ch)
     for ch in discovered:
         cid = ch.get("channel_id") or ""
         if cid and cid not in ids and len(ids) < OFFICIAL_CHANNEL_LIMIT:
@@ -382,7 +413,7 @@ def _match_official_channel(
     titles = [ch.get("title") for ch in discovered if ch.get("title")]
     if titles:
         profile["official_channel_title"] = ", ".join(titles)
-        profile["auto_channel"] = not any(_is_youtube_channel_ref(c) for c in supplied)
+        profile["auto_channel"] = not any(is_resolvable_channel_ref(c) for c in supplied)
     playlists = fetch_playlist_titles(yt_client, ids[:OFFICIAL_CHANNEL_LIMIT]) if ids else []
     profile["playlists"] = playlists
     extra_playlists: List[str] = []
@@ -591,6 +622,12 @@ def _do_scan_work(
         known_all = list(known_channels or [])
         known_all += [c for c in feedback["channels"] if c not in known_all]
         fn.note("feedback", {"channels": len(feedback["channels"]), "title_queries": len(feedback["titles"])})
+
+        titles = set(catalog.get("channel_titles") or [])
+        for ch in edtech_profile.get("channels") or []:
+            if ch.get("title"):
+                titles.add(ch["title"])
+        catalog["channel_titles"] = titles
 
         # ----- Phase 1: Discovery -----
         learned = edtech_profile.get("courses") or []
@@ -815,6 +852,15 @@ def _do_scan_work(
                         "last_offence": datetime.utcnow().isoformat() + "Z",
                     })
             elif cls == "PIRATED" and conf >= min_conf:
+                ch_info = channel_map.get(v.get("channel_id", ""))
+                keep, why = keep_piracy_hit(
+                    v, entity_name, ch_info, catalog.get("channel_titles"),
+                )
+                if not keep:
+                    legitimate_count += 1
+                    kind = "filter" if why == "official_channel" else "threshold"
+                    fn.drop(v["video_id"], kind, why, confidence=conf)
+                    continue
                 v["platform"] = v.get("platform") or "youtube"
                 v["review_status"] = v.get("review_status") or "pending"
                 pirated.append(v)

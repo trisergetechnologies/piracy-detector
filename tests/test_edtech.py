@@ -8,6 +8,7 @@ from core.edtech_keywords import (
     ground_proposals,
     keywords_from_sources,
     refine_courses_with_model,
+    channel_is_official,
     score_channel_title,
 )
 from core.heuristics import piracy_heuristic_score
@@ -52,6 +53,15 @@ def test_small_institute_course_is_learned_the_same_way():
     kw = keywords_from_sources("Sharma Commerce Classes", playlists, videos)
     assert kw["courses"] == ["CA Foundation Fastrack 2026"]
     assert course_phrase("Electrostatics Full Chapter", "Sharma Commerce Classes") is None
+
+
+def test_spaced_and_joined_channel_names_are_the_same_institution():
+    assert channel_is_official("KD Live", "KD LIVE")
+    assert channel_is_official("KD Live", "KDLive")
+    assert channel_is_official("KD Live", "KD Live Official")
+    assert not channel_is_official("KD Live", "KD Live leaked")
+    assert not channel_is_official("KD Live", "KD Live telegram")
+    assert not channel_is_official("KD Live", "Physics Wallah")
 
 
 def test_channel_match_uses_the_name_not_how_big_the_channel_is():

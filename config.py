@@ -275,6 +275,11 @@ DEEP_CRAWL_MAX_VIDEOS_PER_CHANNEL = 50
 # Prefer crawling channels under this subscriber count (pirate dumps).
 DEEP_CRAWL_MAX_SUBSCRIBERS = 50_000
 
+# A title resemblance with nothing else is kept only for a small channel,
+# or for a quiet video when the subscriber count is unknown. A large channel
+# that merely teaches the same syllabus is not saved as piracy.
+PIRACY_LOW_VIEW_COPY = 25_000
+
 # Minimum duration (seconds) to treat as lecture-like for piracy heuristics.
 PIRACY_MIN_DURATION_SECONDS = 600  # 10 min
 
@@ -480,7 +485,7 @@ QUERY_EXPAND_ENABLED = os.environ.get("QUERY_EXPAND_ENABLED", "true").lower() in
     "1", "true", "yes",
 )
 # How many sibling channels ("Exampur Banking") are treated as the institution.
-OFFICIAL_CHANNEL_LIMIT = _env_int("OFFICIAL_CHANNEL_LIMIT", 5)
+OFFICIAL_CHANNEL_LIMIT = _env_int("OFFICIAL_CHANNEL_LIMIT", 8)
 
 # Telegram public search + crawl
 TELEGRAM_SEARCH_SUFFIXES = ["", "free", "batch", "lectures", "notes", "leaked", "course", "mirror", "download"]

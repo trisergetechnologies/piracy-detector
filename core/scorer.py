@@ -10,9 +10,12 @@ from typing import Dict, List, Optional
 
 from config import (
     DEFAMATORY_BIG_CHANNEL_THRESHOLD,
+    DEEP_CRAWL_MAX_SUBSCRIBERS,
     MIN_CONFIDENCE,
+    PIRACY_LOW_VIEW_COPY,
     SEVERITY_ORDER,
 )
+from core.edtech_keywords import channel_matches_known
 from core.youtube_client import format_duration, parse_duration, safe_int
 
 logger = logging.getLogger(__name__)
@@ -329,6 +332,61 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
         return {"tier": "weak", "confidence": min(69, 40 + int(h_score * 0.4)),
                 "reason": f"heuristics only ({shown}); content not verified{llm_note}"}
     return {"tier": None, "confidence": 0, "reason": ""}
+
+
+def _channel_title(video: dict, channel_info: Optional[dict]) -> str:
+    title = (video.get("channel_title") or "").strip()
+    if title:
+        return title
+    return ((channel_info or {}).get("snippet") or {}).get("title") or ""
+
+
+def _quiet_copy_channel(video: dict, channel_info: Optional[dict]) -> bool:
+    """Small channel, or a low-view video when the subscriber count is unknown.
+
+    A known large channel is not quiet, even if this one upload has few views.
+    Missing counts are not treated as zero.
+    """
+    subs_raw = ((channel_info or {}).get("statistics") or {}).get("subscriberCount")
+    if subs_raw not in (None, ""):
+        return safe_int(subs_raw) < DEEP_CRAWL_MAX_SUBSCRIBERS
+    if video.get("view_count") is None:
+        return False
+    return safe_int(video.get("view_count")) < PIRACY_LOW_VIEW_COPY
+
+
+def keep_piracy_hit(
+    video: dict,
+    entity_name: str,
+    channel_info: Optional[dict] = None,
+    official_titles: Optional[List[str]] = None,
+) -> tuple:
+    """Whether a scored piracy hit should be saved.
+
+    The institution's own channel is never saved. A confirmed or likely copy
+    (audio, or the same title and duration) is saved. A weak title resemblance
+    is saved only with a redistribution link, or when the channel is small or
+    the video has few views.
+    """
+    title = _channel_title(video, channel_info)
+    if channel_matches_known(entity_name, title, official_titles):
+        return False, "official_channel"
+    tier = str((video.get("score_result") or {}).get("reason") or "").split(":", 1)[0].strip().lower()
+    if tier in ("confirmed", "likely"):
+        return True, ""
+    signals = (video.get("heuristic") or {}).get("signals") or []
+    if "telegram_in_desc" in signals or "file_share_in_desc" in signals:
+        return True, ""
+    desc = video.get("description") or ""
+    if _TELEGRAM_RE.search(desc) or _FILE_SHARE_RE.search(desc):
+        return True, ""
+    titled = any(str(s).startswith("catalog_title_match:") for s in signals)
+    timed = "duration_match_official" in signals or any(
+        str(s).startswith("duration_equals_official") for s in signals
+    )
+    if _quiet_copy_channel(video, channel_info) and (titled or timed):
+        return True, ""
+    return False, "weak_without_copy_measure"
 
 
 # ---------------------------------------------------------------------------

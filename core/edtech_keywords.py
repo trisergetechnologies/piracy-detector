@@ -84,6 +84,50 @@ def entity_tokens(name: str) -> set:
     return {t for t in _fold(name).split() if len(t) > 2}
 
 
+def _compact(text: str) -> str:
+    return re.sub(r"[^0-9a-z\u0900-\u097f]+", "", (text or "").lower())
+
+
+def channel_is_official(entity_name: str, channel_title: str) -> bool:
+    """True when this channel is the institution, including 'KDLive' for 'KD Live'.
+
+    A leak, telegram, or roast channel that only contains the name is not official.
+    """
+    if score_channel_title(entity_name, channel_title) >= 85:
+        return True
+    ne = _compact(entity_name)
+    nt = _compact(channel_title)
+    if len(ne) < 5 or not nt:
+        return False
+    if nt == ne:
+        return True
+    if not nt.startswith(ne):
+        return False
+    extra = nt[len(ne):]
+    if not extra or len(extra) > 16:
+        return False
+    if any(bad in extra for bad in _REJECT_EXTRA):
+        return False
+    return True
+
+
+def channel_matches_known(
+    entity_name: str,
+    channel_title: str,
+    official_titles: Optional[List[str]] = None,
+) -> bool:
+    """Official by the institution name, or by a channel title already in the catalog."""
+    if channel_is_official(entity_name, channel_title):
+        return True
+    nt = _compact(channel_title)
+    if len(nt) < 5:
+        return False
+    for title in official_titles or []:
+        if _compact(title) == nt:
+            return True
+    return False
+
+
 def score_channel_title(entity_name: str, channel_title: str) -> int:
     """How safely this channel title is the institution itself.
 
