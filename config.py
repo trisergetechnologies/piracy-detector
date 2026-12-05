@@ -468,6 +468,16 @@ DURATION_MATCH_TOLERANCE_RATIO = _env_float("DURATION_MATCH_TOLERANCE_RATIO", 0.
 QUERY_VARIANT_SUFFIXES = ["full lecture", "free", "batch", "telegram"]
 QUERY_MAX_NAME_VARIANTS = _env_int("QUERY_MAX_NAME_VARIANTS", 4)
 
+# Local model that rewrites retrieved course titles into search phrases.
+# It never sees a bill. If Ollama is not running, the scan keeps the titles as-is.
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+QUERY_EXPAND_ENABLED = os.environ.get("QUERY_EXPAND_ENABLED", "true").lower() in (
+    "1", "true", "yes",
+)
+# How many sibling channels ("Exampur Banking") are treated as the institution.
+OFFICIAL_CHANNEL_LIMIT = _env_int("OFFICIAL_CHANNEL_LIMIT", 5)
+
 # Telegram public search + crawl
 TELEGRAM_SEARCH_SUFFIXES = ["", "free", "batch", "lectures", "notes", "leaked", "course", "mirror", "download"]
 TELEGRAM_MAX_SEARCH_QUERIES = _env_int("TELEGRAM_MAX_SEARCH_QUERIES", 20)

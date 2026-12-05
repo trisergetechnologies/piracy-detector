@@ -162,6 +162,11 @@ def test_scan_finds_copy_when_llm_is_down(stub_search, monkeypatch):
     yt = FakeYT()
     monkeypatch.setattr(app, "yt_client", yt)
     monkeypatch.setattr(app, "ingest_official_catalog", lambda *a, **k: _catalog())
+    monkeypatch.setattr("core.edtech_keywords.find_official_channels", lambda *a, **k: [])
+    monkeypatch.setattr(
+        "core.edtech_keywords.refine_courses_with_model",
+        lambda *a, **k: {"courses": [], "teachers": [], "used_model": False},
+    )
     monkeypatch.setattr(app, "run_fingerprint_matching",
                         lambda **k: {"enabled": True, "matches": 0, "transcript": {"candidates_tested": 0}})
 

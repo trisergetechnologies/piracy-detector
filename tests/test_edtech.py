@@ -4,7 +4,10 @@ from core.edtech_keywords import (
     course_phrase,
     course_search_queries,
     find_official_channel,
+    find_official_channels,
+    ground_proposals,
     keywords_from_sources,
+    refine_courses_with_model,
     score_channel_title,
 )
 from core.heuristics import piracy_heuristic_score
@@ -124,6 +127,56 @@ def test_telegram_searches_the_course_before_the_brand():
     assert widened[0] == "Arjuna JEE 2026"
     assert "Arjuna JEE 2026 free" in widened
     assert "Physics Wallah" in widened
+
+
+def test_sibling_channels_are_kept_and_leak_channels_are_not(monkeypatch):
+    exact = "UC" + "e" * 22
+    banking = "UC" + "b" * 22
+    leaked = "UC" + "l" * 22
+    monkeypatch.setattr("core.edtech_keywords._ytdlp_channels", lambda *a, **k: [
+        {"channel_id": leaked, "title": "Exampur leaked"},
+        {"channel_id": banking, "title": "Exampur Banking"},
+        {"channel_id": exact, "title": "Exampur"},
+    ])
+
+    class YT:
+        def search(self, **_k):
+            raise AssertionError("paid search is unnecessary once two safe channels are known")
+
+    found = find_official_channels("Exampur", YT())
+    assert [c["channel_id"] for c in found] == [exact, banking]
+    assert found[0]["score"] == 100 and found[1]["score"] == 85
+
+
+def test_model_cannot_add_a_course_that_was_not_retrieved():
+    source = "\n".join([
+        "Exampur Banking",
+        "SSC CGL 2026 Complete Batch | Exampur",
+        "UPSSSC PET by Vivek sir | Exampur",
+        "UPSSSC PET Maths | Vivek sir",
+    ])
+    grounded = ground_proposals("Exampur", {
+        "courses": ["SSC CGL 2026", "Arjuna JEE", "UPSSSC PET"],
+        "teachers": ["Vivek", "Gagan"],
+    }, source)
+    assert "Arjuna JEE" not in grounded["courses"]
+    assert "Gagan" not in grounded["teachers"]
+    assert "Vivek" in grounded["teachers"]
+    # SSC CGL is a generic exam. It is searched with the brand attached.
+    assert any(c.lower().startswith("exampur") and "ssc" in c.lower() for c in grounded["courses"])
+    assert any("upsssc" in c.lower() for c in grounded["courses"])
+
+
+def test_refine_uses_the_model_reply_and_drops_inventions():
+    source = "Fastrack Accounts Batch | Sharma Commerce Classes\n" * 3
+
+    def complete(_prompt):
+        return '{"courses": ["Fastrack Accounts", "Quantum Physics"], "teachers": []}'
+
+    out = refine_courses_with_model("Sharma Commerce Classes", source, complete=complete)
+    assert out["used_model"] is True
+    assert any("fastrack" in c.lower() for c in out["courses"])
+    assert all("quantum" not in c.lower() for c in out["courses"])
 
 
 def test_course_mention_ranks_a_retitle_that_drops_the_brand():

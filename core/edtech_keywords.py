@@ -11,6 +11,7 @@ small institute is matched the same way as a large one.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -41,6 +42,9 @@ _GENERIC = {
     "podcast", "vlog", "shorts", "trailer", "announcement", "strategy", "how",
     "what", "when", "this", "that", "into", "over", "under", "pw", "unacademy",
     "vedantu", "byjus", "byju",
+    # Verticals shared by every coaching brand. "Banking" alone is not a course.
+    "banking", "defence", "defense", "insurance", "railway", "police", "teaching",
+    "cgl", "chsl", "ntpc", "exam", "exams",
 }
 
 # Exam labels that belong in a course name but are not a course by themselves.
@@ -347,6 +351,145 @@ def _ytdlp_channels(query: str, limit: int = 8) -> List[dict]:
     return out
 
 
+def bind_to_brand(entity_name: str, phrase: str) -> str:
+    """Keep a distinctive batch name. Glue a generic exam name to the brand.
+
+    "arjuna jee 2026" stays. "ssc cgl" becomes "exampur ssc cgl", because every
+    institute teaches SSC CGL and a bare search returns their channels.
+    """
+    folded = _fold(phrase)
+    brand = _fold(entity_name)
+    if not folded:
+        return ""
+    if brand and (folded == brand or folded.startswith(brand + " ")):
+        return folded
+    tokens = folded.split()
+    if any(_is_distinctive(tok) for tok in tokens):
+        return folded
+    return f"{brand} {folded}".strip()
+
+
+def ground_proposals(
+    entity_name: str,
+    proposals: Dict[str, Any],
+    source_text: str,
+) -> Dict[str, List[str]]:
+    """Drop any course or teacher the model did not see in the retrieved titles."""
+    blob = _fold(source_text)
+    courses: List[str] = []
+    for raw in (proposals or {}).get("courses") or []:
+        folded = _fold(str(raw))
+        tokens = [tok for tok in folded.split() if tok]
+        if not tokens:
+            continue
+        # The brand token is allowed even when the source line is a playlist
+        # title that already had the brand removed.
+        check = [tok for tok in tokens if tok not in entity_tokens(entity_name)]
+        if check and not all(tok in blob for tok in check if len(tok) >= 3):
+            continue
+        if not check:
+            continue
+        bound = bind_to_brand(entity_name, folded)
+        if bound:
+            _add_course(courses, bound)
+    teachers: List[str] = []
+    for raw in (proposals or {}).get("teachers") or []:
+        parts = _fold(str(raw)).split()
+        name = parts[0] if parts else ""
+        if len(name) < 4 or name not in blob or not _is_distinctive(name):
+            continue
+        if name not in teachers:
+            teachers.append(name.capitalize())
+    return {"courses": courses[:8], "teachers": teachers[:4]}
+
+
+def _parse_json_object(text: str) -> dict:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?", "", raw, flags=re.IGNORECASE).strip()
+        raw = raw.rstrip("`").strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if not match:
+            return {}
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ollama_complete(prompt: str) -> str:
+    """One non-streaming call to a local Ollama model. Raises if it is down."""
+    import requests
+
+    from config import OLLAMA_BASE_URL, OLLAMA_MODEL
+
+    resp = requests.post(
+        f"{OLLAMA_BASE_URL}/api/chat",
+        json={
+            "model": OLLAMA_MODEL,
+            "stream": False,
+            "format": "json",
+            "messages": [{"role": "user", "content": prompt}],
+        },
+        timeout=25,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    return ((body.get("message") or {}).get("content")) or ""
+
+
+def refine_courses_with_model(
+    entity_name: str,
+    source_text: str,
+    complete=None,
+) -> Dict[str, Any]:
+    """Ask a local model to name courses that are already in *source_text*.
+
+    complete is injectable for tests. When omitted, Ollama is called if query
+    expansion is enabled. A failure leaves the caller with the raw titles.
+    """
+    from config import QUERY_EXPAND_ENABLED
+
+    text = (source_text or "").strip()
+    empty = {"courses": [], "teachers": [], "used_model": False}
+    if len(text) < 20 or not QUERY_EXPAND_ENABLED:
+        return empty
+    if complete is None:
+        complete = _ollama_complete
+    prompt = (
+        f"Institution: {entity_name}\n"
+        "The lines below are real public titles from this institution. "
+        "List the course or batch names and the teacher names that are written in them. "
+        "Do not add a course, exam, or teacher that is not in the lines. "
+        "Do not list a generic exam by itself (SSC, NEET, banking).\n"
+        'Return JSON {"courses": ["..."], "teachers": ["..."]} '
+        "with at most 8 courses and 4 teachers.\n\n"
+        f"{text[:6000]}"
+    )
+    try:
+        raw = complete(prompt)
+    except Exception as exc:
+        logger.info("Local query model unavailable, using retrieved titles only: %s", exc)
+        return empty
+    grounded = ground_proposals(entity_name, _parse_json_object(raw), text)
+    grounded["used_model"] = True
+    return grounded
+
+
+def sibling_channel_courses(entity_name: str, channels: List[dict]) -> List[str]:
+    """'Exampur Banking' is a course search. The extra word alone is not."""
+    out: List[str] = []
+    for ch in channels or []:
+        title = (ch.get("title") or "").strip()
+        if score_channel_title(entity_name, title) == 85 and title:
+            _add_course(out, title)
+    return out
+
+
 def _best_channel(candidates: List[dict]) -> Optional[dict]:
     # Exact title only. "Brand Classes" or "Brand leaked" must not become the
     # official catalog, or that channel's own copies would be hidden.
@@ -404,3 +547,59 @@ def find_official_channel(entity_name: str, yt_client) -> Optional[dict]:
                 "source": "youtube_api",
             })
     return _best_channel(api_rows)
+
+
+def _channels_from_api(entity_name: str, yt_client) -> List[dict]:
+    if yt_client is None or not hasattr(yt_client, "search"):
+        return []
+    try:
+        resp = yt_client.search(
+            q=entity_name,
+            part="id,snippet",
+            type="channel",
+            maxResults=15,
+            order="relevance",
+        )
+    except Exception as exc:
+        logger.warning("Channel search API failed for %s: %s", entity_name, exc)
+        return []
+    rows = []
+    for item in resp.get("items") or []:
+        cid = (item.get("id") or {}).get("channelId") or ""
+        title = (item.get("snippet") or {}).get("title") or ""
+        if cid and title:
+            rows.append({"channel_id": cid, "title": title})
+    return rows
+
+
+def find_official_channels(entity_name: str, yt_client, limit: int = 5) -> List[dict]:
+    """Every public channel that is this institution, including sibling brands.
+
+    "Exampur" and "Exampur Banking" both qualify. "Exampur leaked" does not.
+    Subscriber count is not used. One paid channel search runs only when the
+    free results found fewer than two safe channels.
+    """
+    from config import OFFICIAL_CHANNEL_LIMIT
+
+    name = " ".join((entity_name or "").split())
+    if score_channel_title(name, name) < 100:
+        return []
+    cap = max(int(limit or OFFICIAL_CHANNEL_LIMIT), 1)
+
+    seen = set()
+    ranked: List[dict] = []
+
+    def _take(rows: List[dict], source: str) -> None:
+        for row in rows or []:
+            cid = row.get("channel_id") or ""
+            score = score_channel_title(name, row.get("title") or "")
+            if not cid or cid in seen or score < 85:
+                continue
+            seen.add(cid)
+            ranked.append({**row, "score": score, "source": source})
+
+    _take(_ytdlp_channels(name, limit=15), "ytdlp")
+    if sum(1 for row in ranked if row["score"] >= 85) < 2:
+        _take(_channels_from_api(name, yt_client), "youtube_api")
+    ranked.sort(key=lambda row: (int(row["score"]), -len(row.get("title") or "")), reverse=True)
+    return ranked[:cap]

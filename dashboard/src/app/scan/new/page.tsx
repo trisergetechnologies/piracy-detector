@@ -155,11 +155,11 @@ export default function NewScanPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">New Scan</h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Edtech piracy scan. Enter the institution only. Courses, batches and
-          teacher names are learned from its public channel, then searched on
-          YouTube. A copy is a strong hit when it matches an official lecture
-          (title, duration, captions or audio). A keyword mention alone stays a
-          weaker lead.
+          Edtech piracy scan. Enter the institution only. The scan finds every
+          public channel under that name, reads their courses, and searches
+          those names on YouTube. A local model (Ollama) can rewrite those
+          titles into search phrases. It cannot invent a course that is not in
+          the titles. A copy is a strong hit when it matches an official lecture.
         </p>
       </div>
 

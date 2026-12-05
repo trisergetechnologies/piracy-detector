@@ -453,7 +453,9 @@ async def _scan_async(
             stats["channels_scanned"] += 1
             stats["messages_scanned"] += len(messages)
 
-            is_official = bool(getattr(entity, "verified", False)) or is_official_telegram_channel(
+            # A Telegram blue tick is not this institution. Only the channels the
+            # scan was given as official are skipped.
+            is_official = is_official_telegram_channel(
                 official_usernames, seed=seed, meta=meta
             )
             if is_official:

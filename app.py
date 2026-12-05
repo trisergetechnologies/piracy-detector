@@ -210,7 +210,16 @@ def _public_edtech(profile: Optional[dict]) -> dict:
         "official_channel_id": profile.get("official_channel_id") or "",
         "official_channel_title": profile.get("official_channel_title") or "",
         "auto_channel": bool(profile.get("auto_channel")),
+        "expanded_by_model": bool(profile.get("expanded_by_model")),
     }
+
+
+def _is_youtube_channel_ref(ref: str) -> bool:
+    """A Telegram link pasted into the YouTube box is not a channel id."""
+    low = (ref or "").strip().lower()
+    if not low:
+        return False
+    return "t.me/" not in low and "telegram." not in low
 
 
 def _match_official_channel(
@@ -222,20 +231,28 @@ def _match_official_channel(
     Playlist ids are returned so the catalog is real lectures, not only the
     latest uploads. Subscriber count is not used.
     """
-    from core.edtech_keywords import fetch_playlist_titles, find_official_channel
+    from config import OFFICIAL_CHANNEL_LIMIT
+    from core.edtech_keywords import fetch_playlist_titles, find_official_channels
 
-    ids = [c.strip() for c in (official_channel_ids or []) if c and str(c).strip()]
+    supplied = [c.strip() for c in (official_channel_ids or []) if c and str(c).strip()]
+    ids = [c for c in supplied if _is_youtube_channel_ref(c)]
     profile = _empty_edtech()
+    profile["skipped_refs"] = [c for c in supplied if c not in ids]
+    discovered = find_official_channels(
+        entity_name, yt_client, limit=OFFICIAL_CHANNEL_LIMIT,
+    )
+    for ch in discovered:
+        cid = ch.get("channel_id") or ""
+        if cid and cid not in ids and len(ids) < OFFICIAL_CHANNEL_LIMIT:
+            ids.append(cid)
+    profile["channels"] = discovered
     if ids:
         profile["official_channel_id"] = ids[0]
-    else:
-        found = find_official_channel(entity_name, yt_client)
-        if found:
-            ids = [found["channel_id"]]
-            profile["official_channel_id"] = found["channel_id"]
-            profile["official_channel_title"] = found.get("title") or ""
-            profile["auto_channel"] = True
-    playlists = fetch_playlist_titles(yt_client, ids[:2]) if ids else []
+    titles = [ch.get("title") for ch in discovered if ch.get("title")]
+    if titles:
+        profile["official_channel_title"] = ", ".join(titles)
+        profile["auto_channel"] = not any(_is_youtube_channel_ref(c) for c in supplied)
+    playlists = fetch_playlist_titles(yt_client, ids[:OFFICIAL_CHANNEL_LIMIT]) if ids else []
     profile["playlists"] = playlists
     extra_playlists: List[str] = []
     for row in playlists:
@@ -250,14 +267,41 @@ def _match_official_channel(
 
 
 def _learn_course_keywords(entity_name: str, catalog: Optional[dict], profile: dict) -> dict:
-    from core.edtech_keywords import course_search_queries, keywords_from_sources
+    from core.edtech_keywords import (
+        course_search_queries,
+        keywords_from_sources,
+        refine_courses_with_model,
+        sibling_channel_courses,
+    )
 
     titles = [e.get("title") or "" for e in (catalog or {}).get("entries") or []]
-    kw = keywords_from_sources(entity_name, profile.get("playlists") or [], titles)
+    playlists = profile.get("playlists") or []
+    kw = keywords_from_sources(entity_name, playlists, titles)
+    courses = list(kw["courses"])
+    for name in sibling_channel_courses(entity_name, profile.get("channels") or []):
+        if name not in courses:
+            courses.append(name)
+    playlist_titles = [
+        (p.get("title") if isinstance(p, dict) else str(p)) for p in playlists
+    ]
+    source = "\n".join(
+        t for t in playlist_titles + titles + [
+            c.get("title") or "" for c in (profile.get("channels") or [])
+        ] if t
+    )
+    expanded = refine_courses_with_model(entity_name, source)
+    for name in expanded.get("courses") or []:
+        if name not in courses:
+            courses.append(name)
+    teachers = list(kw["teachers"])
+    for name in expanded.get("teachers") or []:
+        if name not in teachers:
+            teachers.append(name)
     profile = dict(profile)
-    profile["courses"] = kw["courses"]
-    profile["teachers"] = kw["teachers"]
-    profile["queries"] = course_search_queries(kw["courses"], kw["teachers"])
+    profile["courses"] = courses[:12]
+    profile["teachers"] = teachers[:6]
+    profile["queries"] = course_search_queries(profile["courses"], profile["teachers"])
+    profile["expanded_by_model"] = bool(expanded.get("used_model"))
     return profile
 
 
@@ -283,6 +327,13 @@ def _scan_warnings(
             "AI classifier unavailable (OpenAI key invalid or out of credits): "
             + fn.error_samples.get("llm_auth_or_billing", "")[:160]
             + " - results rely on catalog/content evidence only."
+        )
+    skipped = edtech.get("skipped_refs") or []
+    if skipped:
+        out.append(
+            "These are not YouTube channels and were not used as the reference library: "
+            + ", ".join(skipped[:4])
+            + ". Put a Telegram link in the official Telegram field."
         )
     if catalog.get("unresolved"):
         out.append("Official channels/playlists not found: " + ", ".join(catalog["unresolved"]))
@@ -391,6 +442,8 @@ def _do_scan_work(
                     "courses": edtech_profile["courses"][:12],
                     "teachers": edtech_profile["teachers"][:6],
                     "query_count": len(edtech_profile["queries"]),
+                    "expanded_by_model": bool(edtech_profile.get("expanded_by_model")),
+                    "channels": edtech_profile.get("official_channel_title") or "",
                 })
                 logger.info(
                     "Edtech keywords: %d courses, %d teachers, %d queries",
