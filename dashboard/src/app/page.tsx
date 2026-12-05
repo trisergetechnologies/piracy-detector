@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { getHistory, getHealth, getChannels } from "@/lib/api";
-import type { ScanRecord, HealthResponse, FlaggedChannel } from "@/lib/types";
+import { getHistory, getChannels } from "@/lib/api";
+import type { ScanRecord } from "@/lib/types";
 import StatCard from "@/components/StatCard";
 import HealthIndicator from "@/components/HealthIndicator";
 import SearchIcon from "@mui/icons-material/Search";
@@ -24,20 +24,25 @@ import {
 
 export default function DashboardHome() {
   const [scans, setScans] = useState<ScanRecord[]>([]);
-  const [channels, setChannels] = useState<FlaggedChannel[]>([]);
+  const [scanTotal, setScanTotal] = useState(0);
+  const [channelTotal, setChannelTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([getHistory(50), getChannels(50)])
+    Promise.all([
+      getHistory({ page: 1, pageSize: 10 }),
+      getChannels({ page: 1, pageSize: 10 }),
+    ])
       .then(([h, c]) => {
         setScans(h.scans || []);
-        setChannels(c.channels || []);
+        setScanTotal(h.total || 0);
+        setChannelTotal(c.total || 0);
       })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
 
-  const totalScans = scans.length;
+  const totalScans = scanTotal;
   const totalDefamatory = scans.reduce(
     (sum, s) => sum + (s.summary?.defamatory_found || 0),
     0
@@ -46,7 +51,7 @@ export default function DashboardHome() {
     (sum, s) => sum + (s.summary?.pirated_found || 0),
     0
   );
-  const totalChannels = channels.length;
+  const totalChannels = channelTotal;
 
   const chartData = scans
     .slice(0, 10)

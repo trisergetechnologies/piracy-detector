@@ -210,13 +210,21 @@ export interface ScanRecord {
   summary: ScanSummary;
 }
 
-export interface ScanDetailResponse {
+export interface PageMeta {
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+}
+
+export interface ScanDetailResponse extends PageMeta {
   ok: boolean;
   scan: ScanRecord;
   detected_videos: DetectedVideo[];
+  counts?: { ALL: number; DEFAMATORY: number; PIRATED: number };
 }
 
-export interface HistoryResponse {
+export interface HistoryResponse extends PageMeta {
   ok: boolean;
   scans: ScanRecord[];
 }
@@ -228,7 +236,7 @@ export interface FlaggedChannel {
   last_offence?: string;
 }
 
-export interface ChannelsResponse {
+export interface ChannelsResponse extends PageMeta {
   ok: boolean;
   channels: FlaggedChannel[];
 }

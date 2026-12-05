@@ -14,8 +14,10 @@ import ScheduleIcon from "@mui/icons-material/Schedule";
 import MenuIcon from "@mui/icons-material/Menu";
 import CloseIcon from "@mui/icons-material/Close";
 import ShieldIcon from "@mui/icons-material/Shield";
-import { IconButton } from "@mui/material";
+import LogoutIcon from "@mui/icons-material/Logout";
+import { Button, IconButton } from "@mui/material";
 import { useState } from "react";
+import { logout } from "@/lib/api";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: DashboardIcon },
@@ -109,7 +111,21 @@ export default function Sidebar() {
         </nav>
 
         {/* Footer */}
-        <div className="border-t border-gray-200 px-5 py-4 dark:border-gray-800">
+        <div className="space-y-3 border-t border-gray-200 px-5 py-4 dark:border-gray-800">
+          <Button
+            size="small"
+            fullWidth
+            startIcon={<LogoutIcon />}
+            onClick={async () => {
+              try {
+                await logout();
+              } finally {
+                window.location.assign("/login");
+              }
+            }}
+          >
+            Sign out
+          </Button>
           <p className="text-xs text-gray-400">
             YouTube + Telegram Detection
           </p>

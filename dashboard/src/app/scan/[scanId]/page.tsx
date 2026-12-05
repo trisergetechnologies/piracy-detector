@@ -19,6 +19,7 @@ import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import GppBadIcon from "@mui/icons-material/GppBad";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import Link from "next/link";
+import Pager from "@/components/Pager";
 
 export default function ScanResultsPage() {
   const params = useParams();
@@ -30,37 +31,47 @@ export default function ScanResultsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tab, setTab] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [counts, setCounts] = useState({ ALL: 0, DEFAMATORY: 0, PIRATED: 0 });
+
+  const classification = tab === 1 ? "DEFAMATORY" : tab === 2 ? "PIRATED" : "ALL";
 
   useEffect(() => {
     if (!scanId) return;
-    getScanResults(scanId)
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    getScanResults(scanId, { page, pageSize: 24, classification })
       .then((data) => {
+        if (cancelled) return;
         if (data.ok) {
           setScan(data.scan);
           setVideos(data.detected_videos || []);
+          setTotalPages(data.total_pages || 1);
+          if (data.counts) {
+            setCounts({
+              ALL: data.counts.ALL || 0,
+              DEFAMATORY: data.counts.DEFAMATORY || 0,
+              PIRATED: data.counts.PIRATED || 0,
+            });
+          }
         } else {
           setError("Scan not found");
         }
       })
       .catch((err) => {
-        setError(err?.response?.data?.error || "Failed to load scan results");
+        if (!cancelled) {
+          setError(err?.response?.data?.error || "Failed to load scan results");
+        }
       })
-      .finally(() => setLoading(false));
-  }, [scanId]);
-
-  const defamatoryVideos = videos.filter((v) => {
-    const nested = (v as DetectedVideo & { score_result?: { classification?: string } })
-      .score_result?.classification;
-    return v.classification === "DEFAMATORY" || nested === "DEFAMATORY";
-  });
-  const piratedVideos = videos.filter((v) => {
-    const nested = (v as DetectedVideo & { score_result?: { classification?: string } })
-      .score_result?.classification;
-    return v.classification === "PIRATED" || nested === "PIRATED";
-  });
-
-  const filteredVideos =
-    tab === 0 ? videos : tab === 1 ? defamatoryVideos : piratedVideos;
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanId, page, classification]);
 
   // Normalize video fields for VideoCard
   const normalizeVideo = (v: any): DetectedVideo => ({
@@ -90,7 +101,7 @@ export default function ScanResultsPage() {
     sub_scores: v.sub_scores || v.score_result?.sub_scores || {},
   });
 
-  if (loading) {
+  if (loading && !scan) {
     return (
       <div className="space-y-6">
         <Skeleton variant="rounded" height={80} sx={{ borderRadius: 3 }} />
@@ -246,17 +257,29 @@ export default function ScanResultsPage() {
       )}
 
       {/* Tabs */}
-      <Tabs value={tab} onChange={(_, v) => setTab(v)}>
-        <Tab label={`All (${videos.length})`} />
-        <Tab label={`Defamatory (${defamatoryVideos.length})`} />
-        <Tab label={`Pirated (${piratedVideos.length})`} />
+      <Tabs
+        value={tab}
+        onChange={(_, v) => {
+          setPage(1);
+          setTab(v);
+        }}
+      >
+        <Tab label={`All (${counts.ALL})`} />
+        <Tab label={`Defamatory (${counts.DEFAMATORY})`} />
+        <Tab label={`Pirated (${counts.PIRATED})`} />
       </Tabs>
 
-      {/* Video grid */}
-      {filteredVideos.length > 0 ? (
+      {/* Video grid — one page, not the whole scan */}
+      {loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredVideos.map((v) => (
-            <VideoCard key={v.video_id} video={normalizeVideo(v)} />
+          {[...Array(6)].map((_, i) => (
+            <Skeleton key={i} variant="rounded" height={320} sx={{ borderRadius: 3 }} />
+          ))}
+        </div>
+      ) : videos.length > 0 ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {videos.map((v) => (
+            <VideoCard key={`${v.video_id}-${v.scan_id || ""}`} video={normalizeVideo(v)} />
           ))}
         </div>
       ) : (
@@ -264,6 +287,7 @@ export default function ScanResultsPage() {
           No videos found in this category.
         </div>
       )}
+      <Pager page={page} totalPages={totalPages} onChange={setPage} />
     </div>
   );
 }

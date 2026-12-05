@@ -18,8 +18,40 @@ import type {
 const client = axios.create({
   baseURL: "/api",
   timeout: 30_000,
+  withCredentials: true,
   headers: { "Content-Type": "application/json" },
 });
+
+client.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const url = String(error?.config?.url || "");
+    if (
+      status === 401 &&
+      typeof window !== "undefined" &&
+      !url.includes("/auth/login") &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      window.location.assign("/login");
+    }
+    return Promise.reject(error);
+  }
+);
+
+export interface PageQuery {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+}
+
+function pageParams(opts: PageQuery, fallbackSize: number) {
+  return {
+    page: opts.page ?? 1,
+    page_size: opts.pageSize ?? fallbackSize,
+    q: opts.q || undefined,
+  };
+}
 
 // ---- Health ----
 
@@ -50,11 +82,28 @@ export async function startTelegramScan(
 
 export async function getTelegramSeeds(
   entityName?: string,
-  limit = 200
-): Promise<{ ok: boolean; seeds: any[]; telegram?: any }> {
+  limit = 50
+): Promise<{ ok: boolean; seeds: any[]; total?: number; telegram?: any }> {
   const { data } = await client.get("/telegram/seeds", {
-    params: { entity_name: entityName, limit },
+    params: { entity_name: entityName, page: 1, page_size: limit },
   });
+  return data;
+}
+
+export async function login(
+  email: string,
+  password: string
+): Promise<{ ok: boolean; email: string }> {
+  const { data } = await client.post("/auth/login", { email, password });
+  return data;
+}
+
+export async function logout(): Promise<void> {
+  await client.post("/auth/logout");
+}
+
+export async function getMe(): Promise<{ ok: boolean; email: string }> {
+  const { data } = await client.get("/auth/me");
   return data;
 }
 
@@ -66,26 +115,41 @@ export async function getScanStatus(scanId: string): Promise<ScanStatusResult> {
 }
 
 export async function getScanResults(
-  scanId: string
+  scanId: string,
+  opts: PageQuery & { classification?: string } = {}
 ): Promise<ScanDetailResponse> {
   const { data } = await client.get<ScanDetailResponse>(
-    `/results/${scanId}`
+    `/results/${scanId}`,
+    {
+      params: {
+        ...pageParams(opts, 24),
+        classification: opts.classification || "ALL",
+      },
+    }
   );
   return data;
 }
 
-export async function getHistory(limit = 50): Promise<HistoryResponse> {
+export async function getHistory(
+  limitOrOpts: number | PageQuery = {}
+): Promise<HistoryResponse> {
+  const opts: PageQuery =
+    typeof limitOrOpts === "number" ? { pageSize: limitOrOpts } : limitOrOpts;
   const { data } = await client.get<HistoryResponse>("/history", {
-    params: { limit },
+    params: pageParams(opts, 25),
   });
   return data;
 }
 
 // ---- Channels ----
 
-export async function getChannels(limit = 50): Promise<ChannelsResponse> {
+export async function getChannels(
+  limitOrOpts: number | PageQuery = {}
+): Promise<ChannelsResponse> {
+  const opts: PageQuery =
+    typeof limitOrOpts === "number" ? { pageSize: limitOrOpts } : limitOrOpts;
   const { data } = await client.get<ChannelsResponse>("/channels", {
-    params: { limit },
+    params: pageParams(opts, 25),
   });
   return data;
 }
@@ -137,12 +201,19 @@ export async function runMonitorNow(monitorId: string): Promise<{ ok: boolean; m
   return data;
 }
 
-export async function listAlerts(unreadOnly = false): Promise<{
+export async function listAlerts(
+  unreadOnly = false,
+  opts: PageQuery = {}
+): Promise<{
   ok: boolean;
   alerts: AlertRecord[];
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
 }> {
   const { data } = await client.get("/alerts", {
-    params: { unread: unreadOnly },
+    params: { unread: unreadOnly, ...pageParams(opts, 20) },
   });
   return data;
 }
@@ -158,10 +229,18 @@ export async function markAlertsRead(payload: {
 
 export async function getReviewQueue(
   status = "pending",
-  entityName?: string
-): Promise<{ ok: boolean; items: DetectedVideo[] }> {
+  entityName?: string,
+  opts: PageQuery = {}
+): Promise<{
+  ok: boolean;
+  items: DetectedVideo[];
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+}> {
   const { data } = await client.get("/review", {
-    params: { status, entity_name: entityName },
+    params: { status, entity_name: entityName, ...pageParams(opts, 20) },
   });
   return data;
 }

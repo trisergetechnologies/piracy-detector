@@ -15,17 +15,24 @@ import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import toast from "react-hot-toast";
+import Pager from "@/components/Pager";
 
 export default function ReviewPage() {
   const [status, setStatus] = useState<"pending" | "confirmed" | "false_positive">("pending");
   const [items, setItems] = useState<DetectedVideo[]>([]);
   const [loading, setLoading] = useState(true);
   const [entityFilter, setEntityFilter] = useState("");
+  const [appliedEntity, setAppliedEntity] = useState("");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
 
   const refresh = () => {
     setLoading(true);
-    getReviewQueue(status, entityFilter.trim() || undefined)
-      .then((r) => setItems(r.items || []))
+    getReviewQueue(status, appliedEntity || undefined, { page, pageSize: 20 })
+      .then((r) => {
+        setItems(r.items || []);
+        setTotalPages(r.total_pages || 1);
+      })
       .catch(() => setItems([]))
       .finally(() => setLoading(false));
   };
@@ -33,7 +40,7 @@ export default function ReviewPage() {
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status]);
+  }, [status, page, appliedEntity]);
 
   const decide = async (
     item: DetectedVideo,
@@ -73,14 +80,27 @@ export default function ReviewPage() {
           onChange={(e) => setEntityFilter(e.target.value)}
           className="sm:min-w-[240px]"
         />
-        <Button variant="outlined" onClick={refresh}>
+        <Button
+          variant="outlined"
+          onClick={() => {
+            const next = entityFilter.trim();
+            if (page === 1 && next === appliedEntity) refresh();
+            else {
+              setPage(1);
+              setAppliedEntity(next);
+            }
+          }}
+        >
           Apply
         </Button>
       </div>
 
       <Tabs
         value={status}
-        onChange={(_, v) => setStatus(v)}
+        onChange={(_, v) => {
+          setPage(1);
+          setStatus(v);
+        }}
         textColor="primary"
         indicatorColor="primary"
       >
@@ -165,6 +185,7 @@ export default function ReviewPage() {
           </div>
         ))}
       </div>
+      <Pager page={page} totalPages={totalPages} onChange={setPage} />
     </div>
   );
 }

@@ -43,16 +43,21 @@ GET  /health               – service health
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import threading
+import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, session
 from flask_cors import CORS
+from werkzeug.security import check_password_hash
 
+import config
 import db
 from config import (
     BENCHMARK_RESULT_FILE,
@@ -106,7 +111,112 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, supports_credentials=True)
+
+
+def _session_secret() -> str:
+    if config.SECRET_KEY:
+        return config.SECRET_KEY
+    if config.AUTH_PASSWORD_HASH:
+        return hashlib.sha256(
+            b"piracy-session:" + config.AUTH_PASSWORD_HASH.encode()
+        ).hexdigest()
+    return hashlib.sha256(os.urandom(32)).hexdigest()
+
+
+app.secret_key = _session_secret()
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=config.AUTH_COOKIE_SECURE,
+    SESSION_COOKIE_NAME="piracy_session",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+)
+
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_MAX_ATTEMPTS = 8
+_login_failures: Dict[str, List[float]] = {}
+_login_guard = threading.Lock()
+
+# Public routes. Everything else requires the seeded operator session.
+_PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout"}
+
+
+def _auth_configured() -> bool:
+    return bool(config.AUTH_EMAIL and config.AUTH_PASSWORD_HASH)
+
+
+def _client_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.remote_addr or ""
+
+
+def _login_blocked(ip: str) -> bool:
+    now = time.time()
+    with _login_guard:
+        recent = [t for t in _login_failures.get(ip, []) if now - t < _LOGIN_WINDOW_SECONDS]
+        _login_failures[ip] = recent
+        return len(recent) >= _LOGIN_MAX_ATTEMPTS
+
+
+def _login_failed(ip: str) -> None:
+    now = time.time()
+    with _login_guard:
+        recent = [t for t in _login_failures.get(ip, []) if now - t < _LOGIN_WINDOW_SECONDS]
+        recent.append(now)
+        _login_failures[ip] = recent
+
+
+def _login_succeeded(ip: str) -> None:
+    with _login_guard:
+        _login_failures.pop(ip, None)
+
+
+@app.before_request
+def _require_login():
+    if request.method == "OPTIONS":
+        return None
+    path = request.path.rstrip("/") or "/"
+    if path in _PUBLIC_PATHS:
+        return None
+    if not _auth_configured():
+        return jsonify({
+            "ok": False,
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+        }), 503
+    if session.get("user") != config.AUTH_EMAIL:
+        return jsonify({"ok": False, "error": "Login required"}), 401
+    return None
+
+
+def _page_params(default: int = 25, maximum: int = 50) -> tuple:
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    raw_size = request.args.get("page_size")
+    if raw_size is None and request.args.get("limit") is not None:
+        raw_size = request.args.get("limit")
+    try:
+        page_size = int(raw_size if raw_size is not None else default)
+    except (TypeError, ValueError):
+        page_size = default
+    page = max(1, page)
+    page_size = max(1, min(page_size, maximum))
+    return page, page_size
+
+
+def _page_meta(page: int, page_size: int, total: int) -> dict:
+    total_pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    return {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": total_pages,
+    }
+
 
 yt_client = YouTubeClient()
 
@@ -1060,11 +1170,11 @@ def _serialize_video(v: dict) -> dict:
         "comments": v.get("comment_count"),
         "duration": v.get("duration_formatted"),
         "thumbnail_url": v.get("thumbnail_url"),
-        "classification": sr.get("classification"),
-        "confidence": sr.get("confidence"),
-        "severity": sr.get("severity"),
-        "reason": sr.get("reason"),
-        "final_score": sr.get("final_score"),
+        "classification": sr.get("classification") or v.get("classification"),
+        "confidence": sr.get("confidence") if sr.get("confidence") is not None else v.get("confidence"),
+        "severity": sr.get("severity") or v.get("severity"),
+        "reason": sr.get("reason") or v.get("reason"),
+        "final_score": sr.get("final_score") if sr.get("final_score") is not None else v.get("final_score"),
         "thumbnail_analysis": sr.get("thumbnail_analysis", {}).get("description", ""),
         "sub_scores": sr.get("sub_scores"),
         "heuristic_score": heur.get("heuristic_score"),
@@ -1195,9 +1305,18 @@ def scan_telegram():
 def telegram_seeds():
     """List harvested Telegram seeds (optionally filter by entity_name)."""
     entity_name = request.args.get("entity_name")
-    limit = request.args.get("limit", 200, type=int)
-    seeds = db.list_telegram_seeds(entity_name, limit=limit)
-    return jsonify({"ok": True, "seeds": seeds, "telegram": telegram_status()})
+    page, page_size = _page_params(default=50, maximum=50)
+    seeds, total = db.page_telegram_seeds(
+        entity_name=entity_name,
+        skip=(page - 1) * page_size,
+        limit=page_size,
+    )
+    return jsonify({
+        "ok": True,
+        "seeds": seeds,
+        "telegram": telegram_status(),
+        **_page_meta(page, page_size, total),
+    })
 
 
 @app.route("/scan/status/<scan_id>", methods=["GET"])
@@ -1222,28 +1341,48 @@ def scan_status(scan_id: str):
 
 @app.route("/results/<scan_id>", methods=["GET"])
 def get_results(scan_id: str):
-    """Retrieve results of a previous scan."""
+    """One page of hits for a previous scan.
+
+    Query: page, page_size (max 48), classification=ALL|DEFAMATORY|PIRATED.
+    """
     scan = db.get_scan(scan_id)
     if not scan:
         return jsonify({"ok": False, "error": "Scan not found"}), 404
-    videos = db.get_detected_videos(scan_id)
-    return jsonify({"ok": True, "scan": scan, "detected_videos": videos})
+    page, page_size = _page_params(default=24, maximum=48)
+    classification = (request.args.get("classification") or "ALL").strip().upper()
+    videos, total = db.page_detected_videos(
+        scan_id,
+        skip=(page - 1) * page_size,
+        limit=page_size,
+        classification=classification,
+    )
+    return jsonify({
+        "ok": True,
+        "scan": scan,
+        "detected_videos": _serialize_list(videos),
+        "counts": db.count_detected_classes(scan_id),
+        **_page_meta(page, page_size, total),
+    })
 
 
 @app.route("/history", methods=["GET"])
 def history():
-    """List recent scans."""
-    limit = request.args.get("limit", 50, type=int)
-    scans = db.list_scans(limit)
-    return jsonify({"ok": True, "scans": scans})
+    """List scans, one page at a time. Optional q= filters entity name."""
+    page, page_size = _page_params(default=25, maximum=50)
+    scans, total = db.page_scans(
+        skip=(page - 1) * page_size,
+        limit=page_size,
+        entity_query=request.args.get("q") or "",
+    )
+    return jsonify({"ok": True, "scans": scans, **_page_meta(page, page_size, total)})
 
 
 @app.route("/channels", methods=["GET"])
 def channels():
     """List channels that have been flagged for offending content."""
-    limit = request.args.get("limit", 50, type=int)
-    chs = db.list_channels(limit)
-    return jsonify({"ok": True, "channels": chs})
+    page, page_size = _page_params(default=25, maximum=50)
+    chs, total = db.page_channels(skip=(page - 1) * page_size, limit=page_size)
+    return jsonify({"ok": True, "channels": chs, **_page_meta(page, page_size, total)})
 
 
 @app.route("/report/takedown", methods=["POST"])
@@ -1365,8 +1504,13 @@ def monitors_run_now(monitor_id: str):
 @app.route("/alerts", methods=["GET"])
 def alerts_list():
     unread_only = request.args.get("unread", "false").lower() in ("1", "true", "yes")
-    limit = request.args.get("limit", 100, type=int)
-    return jsonify({"ok": True, "alerts": db.list_alerts(unread_only=unread_only, limit=limit)})
+    page, page_size = _page_params(default=20, maximum=50)
+    alerts, total = db.page_alerts(
+        skip=(page - 1) * page_size,
+        limit=page_size,
+        unread_only=unread_only,
+    )
+    return jsonify({"ok": True, "alerts": alerts, **_page_meta(page, page_size, total)})
 
 
 @app.route("/alerts/read", methods=["POST"])
@@ -1388,9 +1532,18 @@ def alerts_mark_read():
 def review_queue():
     status = request.args.get("status", "pending")
     entity_name = request.args.get("entity_name")
-    limit = request.args.get("limit", 100, type=int)
-    items = db.list_review_queue(status=status, entity_name=entity_name, limit=limit)
-    return jsonify({"ok": True, "items": [_serialize_video(v) for v in items]})
+    page, page_size = _page_params(default=20, maximum=50)
+    items, total = db.page_review_queue(
+        status=status,
+        entity_name=entity_name,
+        skip=(page - 1) * page_size,
+        limit=page_size,
+    )
+    return jsonify({
+        "ok": True,
+        "items": [_serialize_video(v) for v in items],
+        **_page_meta(page, page_size, total),
+    })
 
 
 @app.route("/review", methods=["POST"])
@@ -1416,6 +1569,55 @@ def review_decide():
     return jsonify({"ok": True, "item": _serialize_video(updated)})
 
 
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    """Sign in with the seeded operator email and password."""
+    if not _auth_configured():
+        return jsonify({
+            "ok": False,
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+        }), 503
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    ip = _client_ip()
+    if _login_blocked(ip):
+        return jsonify({
+            "ok": False,
+            "error": "Too many attempts. Try again in a few minutes.",
+        }), 429
+    try:
+        password_ok = check_password_hash(config.AUTH_PASSWORD_HASH, password)
+    except (TypeError, ValueError):
+        password_ok = False
+    if email != config.AUTH_EMAIL or not password_ok:
+        _login_failed(ip)
+        return jsonify({"ok": False, "error": "Invalid email or password"}), 401
+    _login_succeeded(ip)
+    session.clear()
+    session.permanent = True
+    session["user"] = email
+    return jsonify({"ok": True, "email": email})
+
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+    session.clear()
+    return jsonify({"ok": True})
+
+
+@app.route("/auth/me", methods=["GET"])
+def auth_me():
+    if not _auth_configured():
+        return jsonify({
+            "ok": False,
+            "error": "Set AUTH_EMAIL and AUTH_PASSWORD_HASH on the server before using this site.",
+        }), 503
+    if session.get("user") != config.AUTH_EMAIL:
+        return jsonify({"ok": False, "error": "Login required"}), 401
+    return jsonify({"ok": True, "email": session.get("user")})
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({
@@ -1425,7 +1627,8 @@ def health():
         "youtube_api": yt_client.quota_status,
         "telegram": telegram_status(),
         "monitors": len(db.list_monitors()),
-        "alerts_unread": len(db.list_alerts(unread_only=True, limit=500)),
+        "alerts_unread": db.count_alerts(unread_only=True),
+        "auth_configured": _auth_configured(),
         "timestamp": datetime.utcnow().isoformat() + "Z",
     })
 

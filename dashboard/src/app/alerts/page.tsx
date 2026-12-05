@@ -8,15 +8,21 @@ import DoneAllIcon from "@mui/icons-material/DoneAll";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import Link from "next/link";
 import toast from "react-hot-toast";
+import Pager from "@/components/Pager";
 
 export default function AlertsPage() {
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
 
   const refresh = () =>
-    listAlerts(unreadOnly)
-      .then((r) => setAlerts(r.alerts || []))
+    listAlerts(unreadOnly, { page, pageSize: 20 })
+      .then((r) => {
+        setAlerts(r.alerts || []);
+        setTotalPages(r.total_pages || 1);
+      })
       .catch(() => {})
       .finally(() => setLoading(false));
 
@@ -26,7 +32,7 @@ export default function AlertsPage() {
     const t = setInterval(refresh, 15000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unreadOnly]);
+  }, [unreadOnly, page]);
 
   const markAll = async () => {
     await markAlertsRead({ all: true });
@@ -47,7 +53,10 @@ export default function AlertsPage() {
           <Button
             size="small"
             variant={unreadOnly ? "contained" : "outlined"}
-            onClick={() => setUnreadOnly((v) => !v)}
+            onClick={() => {
+              setPage(1);
+              setUnreadOnly((v) => !v);
+            }}
           >
             {unreadOnly ? "Unread only" : "Show all"}
           </Button>
@@ -109,6 +118,7 @@ export default function AlertsPage() {
           </div>
         ))}
       </div>
+      <Pager page={page} totalPages={totalPages} onChange={setPage} />
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { getChannels } from "@/lib/api";
 import type { FlaggedChannel } from "@/lib/types";
-import { DataGrid, GridColDef } from "@mui/x-data-grid";
+import { DataGrid, GridColDef, GridPaginationModel } from "@mui/x-data-grid";
 import { Chip, Skeleton, Button } from "@mui/material";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 
@@ -66,13 +66,34 @@ const columns: GridColDef[] = [
 export default function ChannelsPage() {
   const [channels, setChannels] = useState<FlaggedChannel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
 
   useEffect(() => {
-    getChannels(200)
-      .then((data) => setChannels(data.channels || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+    let cancelled = false;
+    setLoading(true);
+    getChannels({ page: page + 1, pageSize })
+      .then((data) => {
+        if (cancelled) return;
+        setChannels(data.channels || []);
+        setTotal(data.total || 0);
+      })
+      .catch(() => {
+        if (!cancelled) setChannels([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [page, pageSize]);
+
+  const onPagination = (model: GridPaginationModel) => {
+    setPage(model.page);
+    setPageSize(model.pageSize);
+  };
 
   return (
     <div className="space-y-6">
@@ -85,23 +106,20 @@ export default function ChannelsPage() {
         </p>
       </div>
 
-      {loading ? (
+      {loading && channels.length === 0 ? (
         <Skeleton variant="rounded" height={400} sx={{ borderRadius: 3 }} />
-      ) : channels.length > 0 ? (
+      ) : channels.length > 0 || total > 0 ? (
         <div className="card !p-0 overflow-hidden">
           <DataGrid
             rows={channels}
             columns={columns}
             getRowId={(row) => row.channel_id}
+            loading={loading}
+            paginationMode="server"
+            rowCount={total}
+            paginationModel={{ page, pageSize }}
+            onPaginationModelChange={onPagination}
             pageSizeOptions={[10, 25, 50]}
-            initialState={{
-              pagination: { paginationModel: { pageSize: 10 } },
-              sorting: {
-                sortModel: [
-                  { field: "offending_video_count", sort: "desc" },
-                ],
-              },
-            }}
             disableRowSelectionOnClick
             autoHeight
             sx={{

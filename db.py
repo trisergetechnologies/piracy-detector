@@ -12,7 +12,8 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import MONGODB_DB_NAME, MONGODB_URI
 
@@ -133,10 +134,35 @@ def get_scan(scan_id: str) -> Optional[dict]:
 
 
 def list_scans(limit: int = 50) -> List[dict]:
+    rows, _ = page_scans(skip=0, limit=limit)
+    return rows
+
+
+def page_scans(
+    skip: int = 0,
+    limit: int = 50,
+    entity_query: Optional[str] = None,
+) -> Tuple[List[dict], int]:
+    """Return one page of scans and the total matching the optional name search."""
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
+    needle = (entity_query or "").strip()
     col = _col("scans")
     if col is not None:
-        return list(col.find({}, {"_id": 0}).sort("created_at", -1).limit(limit))
-    return sorted(_memory["scans"], key=lambda s: s["created_at"], reverse=True)[:limit]
+        query: dict = {}
+        if needle:
+            query["entity_name"] = {"$regex": re.escape(needle), "$options": "i"}
+        total = col.count_documents(query)
+        docs = list(
+            col.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit)
+        )
+        return docs, total
+    rows = list(_memory["scans"])
+    if needle:
+        low = needle.lower()
+        rows = [s for s in rows if low in (s.get("entity_name") or "").lower()]
+    rows.sort(key=lambda s: s.get("created_at", ""), reverse=True)
+    return rows[skip:skip + limit], len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +212,86 @@ def get_detected_videos(scan_id: str) -> List[dict]:
     return [v for v in _memory["detected_videos"] if v.get("scan_id") == scan_id]
 
 
+def _video_class(video: dict) -> str:
+    nested = (video.get("score_result") or {}).get("classification")
+    return str(nested or video.get("classification") or "").upper()
+
+
+def count_detected_classes(scan_id: str) -> Dict[str, int]:
+    """Counts for the scan-results tabs. ALL is every saved hit."""
+    counts = {"ALL": 0, "DEFAMATORY": 0, "PIRATED": 0, "LEGITIMATE": 0}
+    col = _col("detected_videos")
+    if col is not None:
+        pipeline = [
+            {"$match": {"scan_id": scan_id}},
+            {"$project": {
+                "cls": {
+                    "$toUpper": {
+                        "$ifNull": [
+                            "$score_result.classification",
+                            {"$ifNull": ["$classification", ""]},
+                        ]
+                    }
+                }
+            }},
+            {"$group": {"_id": "$cls", "n": {"$sum": 1}}},
+        ]
+        for row in col.aggregate(pipeline):
+            n = int(row.get("n") or 0)
+            counts["ALL"] += n
+            key = row.get("_id") or ""
+            if key in counts:
+                counts[key] += n
+        return counts
+    rows = [v for v in _memory["detected_videos"] if v.get("scan_id") == scan_id]
+    counts["ALL"] = len(rows)
+    for video in rows:
+        key = _video_class(video)
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
+def page_detected_videos(
+    scan_id: str,
+    skip: int = 0,
+    limit: int = 24,
+    classification: Optional[str] = None,
+) -> Tuple[List[dict], int]:
+    """One page of hits for a scan, optionally filtered by classification."""
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
+    cls = (classification or "").strip().upper()
+    if cls in ("", "ALL"):
+        cls = ""
+    col = _col("detected_videos")
+    if col is not None:
+        query: dict = {"scan_id": scan_id}
+        if cls:
+            query["$expr"] = {
+                "$eq": [
+                    {"$toUpper": {
+                        "$ifNull": [
+                            "$score_result.classification",
+                            {"$ifNull": ["$classification", ""]},
+                        ]
+                    }},
+                    cls,
+                ]
+            }
+        total = col.count_documents(query)
+        docs = list(
+            col.find(query, {"_id": 0}).sort("saved_at", -1).skip(skip).limit(limit)
+        )
+        return docs, total
+    rows = [
+        v for v in _memory["detected_videos"]
+        if v.get("scan_id") == scan_id and (not cls or _video_class(v) == cls)
+    ]
+    rows.sort(key=lambda v: v.get("saved_at", ""), reverse=True)
+    return rows[skip:skip + limit], len(rows)
+
+
 def is_video_known(video_id: str, entity_name: str) -> bool:
     """Check if this video has been flagged before (any scan for this entity)."""
     col = _col("detected_videos")
@@ -227,18 +333,35 @@ def list_review_queue(
     entity_name: Optional[str] = None,
     limit: int = 100,
 ) -> List[dict]:
+    rows, _ = page_review_queue(status=status, entity_name=entity_name, skip=0, limit=limit)
+    return rows
+
+
+def page_review_queue(
+    status: str = "pending",
+    entity_name: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 20,
+) -> Tuple[List[dict], int]:
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
     col = _col("detected_videos")
     query: dict = {"review_status": status}
     if entity_name:
         query["entity_name"] = entity_name
     if col is not None:
-        return list(col.find(query, {"_id": 0}).sort("saved_at", -1).limit(limit))
+        total = col.count_documents(query)
+        docs = list(
+            col.find(query, {"_id": 0}).sort("saved_at", -1).skip(skip).limit(limit)
+        )
+        return docs, total
     rows = [
         v for v in _memory["detected_videos"]
         if v.get("review_status", "pending") == status
         and (not entity_name or v.get("entity_name") == entity_name)
     ]
-    return sorted(rows, key=lambda v: v.get("saved_at", ""), reverse=True)[:limit]
+    rows.sort(key=lambda v: v.get("saved_at", ""), reverse=True)
+    return rows[skip:skip + limit], len(rows)
 
 
 def list_detected_for_entity(entity_name: str, limit: int = 500) -> List[dict]:
@@ -278,10 +401,29 @@ def upsert_channel(channel_id: str, data: dict) -> None:
 
 
 def list_channels(limit: int = 50) -> List[dict]:
+    rows, _ = page_channels(skip=0, limit=limit)
+    return rows
+
+
+def page_channels(skip: int = 0, limit: int = 25) -> Tuple[List[dict], int]:
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
     col = _col("channels")
     if col is not None:
-        return list(col.find({}, {"_id": 0}).sort("offending_video_count", -1).limit(limit))
-    return sorted(_memory["channels"], key=lambda c: c.get("offending_video_count", 0), reverse=True)[:limit]
+        total = col.count_documents({})
+        docs = list(
+            col.find({}, {"_id": 0})
+            .sort("offending_video_count", -1)
+            .skip(skip)
+            .limit(limit)
+        )
+        return docs, total
+    rows = sorted(
+        _memory["channels"],
+        key=lambda c: c.get("offending_video_count", 0),
+        reverse=True,
+    )
+    return rows[skip:skip + limit], len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -382,14 +524,30 @@ def save_telegram_seeds(entity_name: str, seeds: List[dict], scan_id: Optional[s
 
 
 def list_telegram_seeds(entity_name: Optional[str] = None, limit: int = 200) -> List[dict]:
+    rows, _ = page_telegram_seeds(entity_name=entity_name, skip=0, limit=limit)
+    return rows
+
+
+def page_telegram_seeds(
+    entity_name: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 50,
+) -> Tuple[List[dict], int]:
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
     col = _col("telegram_seeds")
     if col is not None:
-        q = {"entity_name": entity_name} if entity_name else {}
-        return list(col.find(q, {"_id": 0}).sort("updated_at", -1).limit(limit))
-    rows = _memory["telegram_seeds"]
+        query = {"entity_name": entity_name} if entity_name else {}
+        total = col.count_documents(query)
+        docs = list(
+            col.find(query, {"_id": 0}).sort("updated_at", -1).skip(skip).limit(limit)
+        )
+        return docs, total
+    rows = list(_memory["telegram_seeds"])
     if entity_name:
         rows = [r for r in rows if r.get("entity_name") == entity_name]
-    return sorted(rows, key=lambda r: r.get("updated_at", ""), reverse=True)[:limit]
+    rows.sort(key=lambda r: r.get("updated_at", ""), reverse=True)
+    return rows[skip:skip + limit], len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -491,14 +649,35 @@ def list_alerts(
     unread_only: bool = False,
     limit: int = 100,
 ) -> List[dict]:
+    rows, _ = page_alerts(skip=0, limit=limit, unread_only=unread_only)
+    return rows
+
+
+def count_alerts(unread_only: bool = False) -> int:
+    _, total = page_alerts(skip=0, limit=1, unread_only=unread_only)
+    return total
+
+
+def page_alerts(
+    skip: int = 0,
+    limit: int = 20,
+    unread_only: bool = False,
+) -> Tuple[List[dict], int]:
+    skip = max(0, int(skip))
+    limit = max(1, int(limit))
     col = _col("alerts")
     query: dict = {"read": False} if unread_only else {}
     if col is not None:
-        return list(col.find(query, {"_id": 0}).sort("created_at", -1).limit(limit))
-    rows = _memory["alerts"]
+        total = col.count_documents(query)
+        docs = list(
+            col.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit)
+        )
+        return docs, total
+    rows = list(_memory["alerts"])
     if unread_only:
         rows = [a for a in rows if not a.get("read")]
-    return sorted(rows, key=lambda a: a.get("created_at", ""), reverse=True)[:limit]
+    rows.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+    return rows[skip:skip + limit], len(rows)
 
 
 def mark_alert_read(alert_id: str, read: bool = True) -> Optional[dict]:

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getHistory } from "@/lib/api";
 import type { ScanRecord } from "@/lib/types";
-import { DataGrid, GridColDef } from "@mui/x-data-grid";
+import { DataGrid, GridColDef, GridPaginationModel } from "@mui/x-data-grid";
 import { Chip, TextField, Skeleton } from "@mui/material";
 
 const columns: GridColDef[] = [
@@ -81,19 +81,43 @@ export default function HistoryPage() {
   const [scans, setScans] = useState<ScanRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
 
   useEffect(() => {
-    getHistory(200)
-      .then((data) => setScans(data.scans || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+    const handle = setTimeout(() => {
+      setQuery(search.trim());
+      setPage(0);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [search]);
 
-  const filtered = search
-    ? scans.filter((s) =>
-        s.entity_name.toLowerCase().includes(search.toLowerCase())
-      )
-    : scans;
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    getHistory({ page: page + 1, pageSize, q: query })
+      .then((data) => {
+        if (cancelled) return;
+        setScans(data.scans || []);
+        setTotal(data.total || 0);
+      })
+      .catch(() => {
+        if (!cancelled) setScans([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [page, pageSize, query]);
+
+  const onPagination = (model: GridPaginationModel) => {
+    setPage(model.page);
+    setPageSize(model.pageSize);
+  };
 
   return (
     <div className="space-y-6">
@@ -113,19 +137,20 @@ export default function HistoryPage() {
         fullWidth
       />
 
-      {loading ? (
+      {loading && scans.length === 0 ? (
         <Skeleton variant="rounded" height={400} sx={{ borderRadius: 3 }} />
       ) : (
         <div className="card !p-0 overflow-hidden">
           <DataGrid
-            rows={filtered}
+            rows={scans}
             columns={columns}
             getRowId={(row) => row.scan_id}
+            loading={loading}
+            paginationMode="server"
+            rowCount={total}
+            paginationModel={{ page, pageSize }}
+            onPaginationModelChange={onPagination}
             pageSizeOptions={[10, 25, 50]}
-            initialState={{
-              pagination: { paginationModel: { pageSize: 10 } },
-              sorting: { sortModel: [{ field: "created_at", sort: "desc" }] },
-            }}
             onRowClick={(p) => router.push(`/scan/${p.id}`)}
             disableRowSelectionOnClick
             autoHeight

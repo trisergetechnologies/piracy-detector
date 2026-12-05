@@ -506,3 +506,15 @@ TELEGRAM_TERM_STOPWORDS = {
 TAKEDOWN_REQUIRE_CONFIRMED = os.environ.get(
     "TAKEDOWN_REQUIRE_CONFIRMED", "false"
 ).lower() in ("1", "true", "yes")
+
+# =============================================================================
+# Dashboard login (one seeded operator)
+# =============================================================================
+
+AUTH_EMAIL = os.environ.get("AUTH_EMAIL", "").strip().lower()
+AUTH_PASSWORD_HASH = os.environ.get("AUTH_PASSWORD_HASH", "").strip()
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+# Secure cookies on the public HTTPS site. Set false only for local HTTP.
+AUTH_COOKIE_SECURE = os.environ.get("AUTH_COOKIE_SECURE", "true").lower() in (
+    "1", "true", "yes",
+)
