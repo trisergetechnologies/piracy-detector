@@ -12,8 +12,6 @@ import type { TelegramScanParams } from "@/lib/types";
 import {
   Button,
   TextField,
-  Switch,
-  FormControlLabel,
   CircularProgress,
   Alert,
   LinearProgress,
@@ -36,7 +34,6 @@ export default function TelegramScanPage() {
   const [officialChannelIds, setOfficialChannelIds] = useState("");
   const [officialPlaylistIds, setOfficialPlaylistIds] = useState("");
   const [bridgeScanId, setBridgeScanId] = useState("");
-  const [enableFingerprinting, setEnableFingerprinting] = useState(true);
   const [minConfidence, setMinConfidence] = useState(50);
   const [ytScans, setYtScans] = useState<{ scan_id: string; entity_name: string }[]>([]);
   const [storedSeedCount, setStoredSeedCount] = useState(0);
@@ -125,7 +122,7 @@ export default function TelegramScanPage() {
       entity_name: entityName.trim(),
       entity_type: "educator",
       telegram_seeds: splitIds(telegramSeeds),
-      enable_fingerprinting: enableFingerprinting,
+      enable_fingerprinting: false,
       min_confidence: minConfidence,
       include_stored_seeds: true,
     };
@@ -236,7 +233,7 @@ export default function TelegramScanPage() {
         </TextField>
 
         <div className="space-y-3 rounded-lg border border-dashed border-gray-300 p-4 dark:border-gray-600">
-          <p className="text-sm font-semibold">Official catalog (fingerprint proof)</p>
+          <p className="text-sm font-semibold">Official catalog (optional — auto-detected by AI)</p>
           <TextField
             label="Official Channel IDs"
             placeholder="UCxxxxxxxx"
@@ -260,17 +257,6 @@ export default function TelegramScanPage() {
             size="small"
           />
         </div>
-
-        <FormControlLabel
-          control={
-            <Switch
-              checked={enableFingerprinting}
-              onChange={(e) => setEnableFingerprinting(e.target.checked)}
-              disabled={scanning}
-            />
-          }
-          label="Fingerprint Telegram media vs official catalog"
-        />
 
         <TextField
           label="Min Confidence"

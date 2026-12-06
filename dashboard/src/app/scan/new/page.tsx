@@ -49,12 +49,10 @@ export default function NewScanPage() {
   const [dateTo, setDateTo] = useState("");
   const [maxResults, setMaxResults] = useState(200);
   const [minConfidence, setMinConfidence] = useState(60);
-  const [analyzeThumbnails, setAnalyzeThumbnails] = useState(true);
   const [officialChannelIds, setOfficialChannelIds] = useState("");
   const [officialPlaylistIds, setOfficialPlaylistIds] = useState("");
   const [knownPirateChannels, setKnownPirateChannels] = useState("");
   const [enableDeepCrawl, setEnableDeepCrawl] = useState(true);
-  const [enableFingerprinting, setEnableFingerprinting] = useState(true);
 
   const splitIds = (raw: string): string[] =>
     raw
@@ -118,9 +116,9 @@ export default function NewScanPage() {
       scan_type: scanType,
       max_results: maxResults,
       min_confidence: minConfidence,
-      analyze_thumbnails: analyzeThumbnails,
+      analyze_thumbnails: false,
       enable_deep_crawl: enableDeepCrawl,
-      enable_fingerprinting: enableFingerprinting,
+      enable_fingerprinting: false,
     };
     if (dateFrom) params.date_from = dateFrom;
     if (dateTo) params.date_to = dateTo;
@@ -155,11 +153,10 @@ export default function NewScanPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">New Scan</h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Edtech piracy scan. Enter the institution only. The scan finds every
-          public channel under that name, reads their courses, and searches
-          those names on YouTube. A local model (Ollama) can rewrite those
-          titles into search phrases. It cannot invent a course that is not in
-          the titles. A copy is a strong hit when it matches an official lecture.
+          EdTech piracy scan. Enter the institution name only — free AI learns
+          its popular &amp; recent paid courses, auto-excludes official &amp;
+          sister channels, matches thumbnails/titles/durations, and flags
+          low-subscriber/low-view pirate channels and Telegram funnels.
         </p>
       </div>
 
@@ -321,34 +318,12 @@ export default function NewScanPage() {
         <FormControlLabel
           control={
             <Switch
-              checked={analyzeThumbnails}
-              onChange={(e) => setAnalyzeThumbnails(e.target.checked)}
-              disabled={scanning}
-            />
-          }
-          label="Analyze Thumbnails (uses GPT-4o Vision)"
-        />
-
-        <FormControlLabel
-          control={
-            <Switch
               checked={enableDeepCrawl}
               onChange={(e) => setEnableDeepCrawl(e.target.checked)}
               disabled={scanning}
             />
           }
-          label="Deep-crawl suspicious channels (finds low-view copies)"
-        />
-
-        <FormControlLabel
-          control={
-            <Switch
-              checked={enableFingerprinting}
-              onChange={(e) => setEnableFingerprinting(e.target.checked)}
-              disabled={scanning}
-            />
-          }
-          label="Audio fingerprinting vs official catalog (Phase B proof)"
+          label="Deep-crawl suspicious small channels (finds low-view copies)"
         />
 
         <div className="space-y-3 rounded-lg border border-dashed border-gray-300 p-4 dark:border-gray-600">
