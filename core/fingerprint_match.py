@@ -291,7 +291,21 @@ def run_fingerprint_matching(
         logger.info("Content matching skipped: no official catalog")
         return summary
 
-    if TRANSCRIPT_ENABLED:
+    # 1. Visual thumbnail matching via static YouTube CDN (never bot-blocked, zero cookies)
+    try:
+        from core.thumbnail_match import run_thumbnail_matching
+
+        summary["thumbnail"] = run_thumbnail_matching(
+            catalog, candidates, progress_cb=progress_cb
+        )
+    except Exception as exc:
+        logger.warning("Thumbnail visual matching failed: %s", exc)
+        summary["thumbnail"] = {"enabled": False, "error": str(exc)}
+
+    # 2. Transcript matching (only when cookies are valid or not blocked)
+    from core.ytdlp_opts import cookies_valid
+
+    if TRANSCRIPT_ENABLED and cookies_valid():
         try:
             from core.transcript_match import run_transcript_matching
 
@@ -302,10 +316,18 @@ def run_fingerprint_matching(
             logger.exception("Transcript matching failed")
             funnel.current().error("transcript_matching", str(exc))
             summary["transcript"] = {"enabled": False, "skipped_reason": f"error: {exc}"}
+    elif TRANSCRIPT_ENABLED:
+        summary["transcript"] = {
+            "enabled": False,
+            "skipped_reason": "no_valid_youtube_cookies",
+        }
 
+    # 3. Optional audio fingerprinting (only when explicitly enabled AND valid cookies exist)
     try:
-        if audio:
+        if audio and cookies_valid():
             _audio_stage(catalog, candidates, max_catalog, max_candidates, progress_cb, summary)
+        elif audio:
+            summary["skipped_reason"] = "no_valid_youtube_cookies"
         else:
             summary["skipped_reason"] = "audio_fingerprinting_disabled"
     except Exception as exc:

@@ -40,12 +40,32 @@ YOUTUBE_SEARCH_COST = 100
 YOUTUBE_LIST_COST = 1
 
 # =============================================================================
-# OpenAI
+# AI / LLM Providers (Free-first: Gemini Free Tier -> Groq Free Tier -> Ollama)
 # =============================================================================
 
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
-LLM_MODEL = "gpt-4o-mini"
-VISION_MODEL = "gpt-4o"
+# auto: uses GEMINI_API_KEY, else GROQ_API_KEY, else Ollama (never paid OpenAI).
+# Set LLM_PROVIDER=openai only if you explicitly want paid OpenAI.
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "auto").strip().lower()
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip()
+VISION_MODEL = os.environ.get("VISION_MODEL", "gpt-4o").strip()
+
+# Batch size and candidate cap for AI judging (keeps free tiers fast & within limits).
+LLM_BATCH_SIZE = int(os.environ.get("LLM_BATCH_SIZE", "10"))
+LLM_MAX_CANDIDATES = int(os.environ.get("LLM_MAX_CANDIDATES", "60"))
+
+# Allow free AI (Gemini Google Search grounding / web snippets) to discover
+# recent & popular paid courses, teachers, and official sister channels.
+AI_WEB_DISCOVERY_ENABLED = os.environ.get("AI_WEB_DISCOVERY_ENABLED", "true").lower() in (
+    "1", "true", "yes",
+)
 
 # =============================================================================
 # MongoDB
@@ -275,9 +295,12 @@ DEEP_CRAWL_MAX_VIDEOS_PER_CHANNEL = 50
 # Prefer crawling channels under this subscriber count (pirate dumps).
 DEEP_CRAWL_MAX_SUBSCRIBERS = 50_000
 
-# A title resemblance with nothing else is kept only for a small channel,
-# or for a quiet video when the subscriber count is unknown. A large channel
-# that merely teaches the same syllabus is not saved as piracy.
+# EdTech pirate-channel profile thresholds (subscribers & views).
+# Real piracy dumps typically have low subscribers, low views, and young accounts.
+PIRACY_TINY_CHANNEL_SUBS = 10_000
+PIRACY_SMALL_CHANNEL_SUBS = 50_000
+PIRACY_RIVAL_CHANNEL_SUBS = 100_000
+PIRACY_VERY_LOW_VIEW_COPY = 5_000
 PIRACY_LOW_VIEW_COPY = 25_000
 
 # Minimum duration (seconds) to treat as lecture-like for piracy heuristics.
@@ -287,10 +310,20 @@ PIRACY_MIN_DURATION_SECONDS = 600  # 10 min
 CATALOG_TITLE_MATCH_THRESHOLD = 0.45
 
 # =============================================================================
-# Phase B – audio fingerprint matching vs official catalog
+# Phase B – visual thumbnail matching (always free) + optional audio fingerprints
 # =============================================================================
 
-FINGERPRINT_ENABLED = os.environ.get("FINGERPRINT_ENABLED", "true").lower() in (
+# Unblockable visual matching on YouTube static thumbnail CDN (i.ytimg.com).
+THUMBNAIL_HASH_ENABLED = os.environ.get("THUMBNAIL_HASH_ENABLED", "true").lower() in (
+    "1", "true", "yes",
+)
+THUMBNAIL_HASH_MAX_CATALOG = int(os.environ.get("THUMBNAIL_HASH_MAX_CATALOG", "120"))
+THUMBNAIL_HASH_MAX_CANDIDATES = int(os.environ.get("THUMBNAIL_HASH_MAX_CANDIDATES", "80"))
+THUMBNAIL_HASH_CONFIRMED_DIST = int(os.environ.get("THUMBNAIL_HASH_CONFIRMED_DIST", "6"))
+THUMBNAIL_HASH_LIKELY_DIST = int(os.environ.get("THUMBNAIL_HASH_LIKELY_DIST", "10"))
+
+# Audio downloading via yt-dlp is opt-in because datacenter IPs face bot blocks.
+FINGERPRINT_ENABLED = os.environ.get("FINGERPRINT_ENABLED", "false").lower() in (
     "1", "true", "yes",
 )
 

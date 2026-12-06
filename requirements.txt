@@ -9,4 +9,5 @@ yt-dlp
 pymongo
 requests
 numpy>=1.24.0
+Pillow>=10.0.0
 telethon>=1.34.0

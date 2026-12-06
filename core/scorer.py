@@ -13,6 +13,7 @@ from config import (
     DEEP_CRAWL_MAX_SUBSCRIBERS,
     MIN_CONFIDENCE,
     PIRACY_LOW_VIEW_COPY,
+    PIRACY_RIVAL_CHANNEL_SUBS,
     SEVERITY_ORDER,
 )
 from core.edtech_keywords import channel_matches_known
@@ -260,12 +261,14 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
     )
     llm_note = " (AI classifier unavailable)" if llm_failed else ""
 
-    # 1. Content match
+    # 1. Content match (visual thumbnail, transcript, or audio fingerprint)
     if fm.get("is_match"):
         sim = float(fm.get("similarity") or 0)
         official = fm.get("official_title") or fm.get("official_video_id") or "official content"
         backend = fm.get("backend") or "audio"
-        if backend == "transcript":
+        if backend == "thumbnail":
+            what = f"thumbnail matches official video '{official}' ({sim:.0%} visual similarity)"
+        elif backend == "transcript":
             what = f"spoken words match official video '{official}' ({sim:.0%} of sampled phrases"
             what += f", {fm.get('shared_phrases')} shared)" if fm.get("shared_phrases") else ")"
             if fm.get("audio_similarity"):
@@ -278,28 +281,38 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
                     "reason": what}
         return {"tier": "likely", "confidence": min(89, 74 + int(sim * 15)), "reason": what}
 
-    # 2. Metadata evidence against the official catalog
+    # 2. Metadata & pirate-profile evidence against the official catalog
     title_sim = float(cm.get("similarity") or 0)
     same_duration = "duration_match_official" in signals
     official_title = cm.get("official_title") or ""
+    has_bait_link = "telegram_in_desc" in signals or "file_share_in_desc" in signals
+    is_small = any(str(s).startswith("small_channel:") for s in signals)
+    is_low_views = any(str(s).startswith("low_views:") for s in signals)
+    names_target = "brand_mention" in signals or any(
+        str(s).startswith("course_mention:") for s in signals
+    )
+
     if cm and same_duration:
         return {"tier": "likely", "confidence": 85 if title_sim >= 0.7 else 80,
                 "reason": f"same title ({title_sim:.0%} similar) and same duration as official "
                           f"video '{official_title}', uploaded by a non-official channel{llm_note}"}
     if cm and llm_pirated and int(cm.get("distinctive_shared", 2)) >= 2:
-        return {"tier": "likely", "confidence": 75,
+        return {"tier": "likely", "confidence": 78,
                 "reason": f"title matches official video '{official_title}' ({title_sim:.0%}) and "
                           f"AI classifier flagged it: {text_result.get('reason', '')}"}
+    if llm_pirated and (has_bait_link or (is_small and (names_target or "piracy_title_kw" in signals))):
+        return {"tier": "likely", "confidence": min(max(llm_conf, 74), 86),
+                "reason": f"small/unofficial piracy channel – AI verified: {text_result.get('reason', '')}"}
+    if has_bait_link and names_target and (is_small or is_low_views or "piracy_title_kw" in signals):
+        return {"tier": "likely", "confidence": 76,
+                "reason": f"non-official channel naming target/course with Telegram or file-share "
+                          f"redistribution link{llm_note}"}
 
-    # 3. Weak: one metadata signal only
+    # 3. Weak: metadata / pirate-profile signals
     if llm_pirated:
         return {"tier": "weak", "confidence": min(max(llm_conf - 20, 60), 69),
                 "reason": f"metadata only, no content match – AI classifier: {text_result.get('reason', '')}"}
     if cm:
-        # Measured on a real scan: 66 of 66 title-only hits were other
-        # institutes teaching the same syllabus; they shared only words that
-        # are common across the official catalog. Those stay below the default
-        # threshold (recorded in the funnel log, not raised as alerts).
         if int(cm.get("distinctive_shared", 2)) >= 2 and title_sim >= 0.6:
             return {"tier": "weak", "confidence": min(69, 58 + int(title_sim * 10)),
                     "reason": f"title resembles official video '{official_title}' ({title_sim:.0%}); "
@@ -307,9 +320,6 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
         return {"tier": "weak", "confidence": min(55, 30 + int(title_sim * 25)),
                 "reason": f"title shares only common course words with official video "
                           f"'{official_title}' ({title_sim:.0%}); content not verified{llm_note}"}
-    names_target = "brand_mention" in signals or any(
-        s.startswith("course_mention:") for s in signals
-    )
     dur_ref = _signal_value(signals, "duration_equals_official")
     if dur_ref and names_target:
         course = next((s.split(":", 1)[1] for s in signals if s.startswith("course_mention:")), "")
@@ -318,15 +328,16 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
                 "reason": f"same duration as official video {dur_ref} and names {named}; "
                           f"content not verified{llm_note}"}
     if dur_ref and "piracy_title_kw" in signals:
-        # Measured on a real scan: 6 of 6 such hits were unrelated channels.
-        # With ~200 official durations a 1-second coincidence is common, and
-        # "free"/"batch" wording is normal for coaching channels. Kept below
-        # the default threshold (logged, not alerted).
         return {"tier": "weak", "confidence": 50,
                 "reason": f"same duration as official video {dur_ref} plus free/batch wording only; "
                           f"content not verified{llm_note}"}
-    # Heuristics alone only count when the classifier could not run; otherwise
-    # its LEGITIMATE verdict stands.
+    # Small/low-view unofficial channel with target/course + piracy wording or dump profile
+    if llm_failed and names_target and (is_small or is_low_views) and (
+        "piracy_title_kw" in signals or "pirate_channel_name" in signals or "long_duration" in signals
+    ) and h_score >= 42:
+        shown = ", ".join(s for s in signals if not s.startswith("tier:"))
+        return {"tier": "weak", "confidence": min(69, 44 + int(h_score * 0.35)),
+                "reason": f"small/low-view unofficial channel ({shown}){llm_note}"}
     if llm_failed and h_score >= 40 and names_target:
         shown = ", ".join(s for s in signals if not s.startswith("tier:"))
         return {"tier": "weak", "confidence": min(69, 40 + int(h_score * 0.4)),
@@ -360,31 +371,63 @@ def keep_piracy_hit(
     entity_name: str,
     channel_info: Optional[dict] = None,
     official_titles: Optional[List[str]] = None,
+    official_assets: Optional[dict] = None,
 ) -> tuple:
     """Whether a scored piracy hit should be saved.
 
-    The institution's own channel is never saved. A confirmed or likely copy
-    (audio, or the same title and duration) is saved. A weak title resemblance
-    is saved only with a redistribution link, or when the channel is small or
-    the video has few views.
+    - Official & sister channels (by id, name, website domain, app link, or helpline)
+      are NEVER saved.
+    - Confirmed or likely matches (thumbnail/transcript/audio, title+duration, or
+      AI + piracy signals) are saved.
+    - Weak hits are dropped for large established rival channels (>= 100K subs)
+      unless they carry a direct Telegram/file-share redistribution link.
+    - Weak hits on small channels (< 50K subs) or low-view videos (< 25K views)
+      are kept when they carry concrete piracy evidence (title/duration match,
+      redistribution link, piracy wording + brand/course, or AI flag).
     """
     title = _channel_title(video, channel_info)
     if channel_matches_known(entity_name, title, official_titles):
         return False, "official_channel"
-    tier = str((video.get("score_result") or {}).get("reason") or "").split(":", 1)[0].strip().lower()
+    if official_assets:
+        from core.official_assets import is_official_youtube_video
+
+        is_off, _ = is_official_youtube_video(video, channel_info, entity_name, official_assets)
+        if is_off:
+            return False, "official_channel"
+
+    reason = str((video.get("score_result") or {}).get("reason") or "")
+    tier = reason.split(":", 1)[0].strip().lower()
     if tier in ("confirmed", "likely"):
         return True, ""
+
     signals = (video.get("heuristic") or {}).get("signals") or []
-    if "telegram_in_desc" in signals or "file_share_in_desc" in signals:
-        return True, ""
     desc = video.get("description") or ""
-    if _TELEGRAM_RE.search(desc) or _FILE_SHARE_RE.search(desc):
+    has_link = (
+        "telegram_in_desc" in signals
+        or "file_share_in_desc" in signals
+        or bool(_TELEGRAM_RE.search(desc))
+        or bool(_FILE_SHARE_RE.search(desc))
+    )
+    if has_link:
         return True, ""
+
+    subs_raw = ((channel_info or {}).get("statistics") or {}).get("subscriberCount")
+    if subs_raw not in (None, "") and safe_int(subs_raw) >= PIRACY_RIVAL_CHANNEL_SUBS:
+        return False, "weak_without_copy_measure"
+
     titled = any(str(s).startswith("catalog_title_match:") for s in signals)
     timed = "duration_match_official" in signals or any(
         str(s).startswith("duration_equals_official") for s in signals
     )
-    if _quiet_copy_channel(video, channel_info) and (titled or timed):
+    names_target = "brand_mention" in signals or any(
+        str(s).startswith("course_mention:") for s in signals
+    )
+    piracy_kw = "piracy_title_kw" in signals or "pirate_channel_name" in signals
+    ai_flagged = "ai classifier:" in reason.lower()
+
+    if _quiet_copy_channel(video, channel_info) and (
+        titled or timed or ai_flagged or (names_target and piracy_kw)
+    ):
         return True, ""
     return False, "weak_without_copy_measure"
 

@@ -428,7 +428,12 @@ def _match_official_channel(
     return ids, extra_playlists, profile
 
 
-def _learn_course_keywords(entity_name: str, catalog: Optional[dict], profile: dict) -> dict:
+def _learn_course_keywords(
+    entity_name: str,
+    catalog: Optional[dict],
+    profile: dict,
+    ai_intel: Optional[dict] = None,
+) -> dict:
     from core.edtech_keywords import (
         course_search_queries,
         keywords_from_sources,
@@ -436,13 +441,23 @@ def _learn_course_keywords(entity_name: str, catalog: Optional[dict], profile: d
         sibling_channel_courses,
     )
 
+    ai_intel = ai_intel or {}
     titles = [e.get("title") or "" for e in (catalog or {}).get("entries") or []]
     playlists = profile.get("playlists") or []
     kw = keywords_from_sources(entity_name, playlists, titles)
-    courses = list(kw["courses"])
-    for name in sibling_channel_courses(entity_name, profile.get("channels") or []):
-        if name not in courses:
-            courses.append(name)
+
+    # Put AI-discovered popular & recent paid courses FIRST so search prioritizes
+    # real paid batches instead of noisy YouTube livestream fragments.
+    courses: List[str] = []
+    seen_c: set = set()
+    for name in list(ai_intel.get("paid_courses") or []) + list(kw["courses"]) + list(
+        sibling_channel_courses(entity_name, profile.get("channels") or [])
+    ):
+        clean = " ".join(str(name).split()).strip()
+        if clean and clean.lower() not in seen_c:
+            seen_c.add(clean.lower())
+            courses.append(clean)
+
     playlist_titles = [
         (p.get("title") if isinstance(p, dict) else str(p)) for p in playlists
     ]
@@ -453,18 +468,78 @@ def _learn_course_keywords(entity_name: str, catalog: Optional[dict], profile: d
     )
     expanded = refine_courses_with_model(entity_name, source)
     for name in expanded.get("courses") or []:
-        if name not in courses:
-            courses.append(name)
-    teachers = list(kw["teachers"])
-    for name in expanded.get("teachers") or []:
-        if name not in teachers:
-            teachers.append(name)
+        clean = " ".join(str(name).split()).strip()
+        if clean and clean.lower() not in seen_c:
+            seen_c.add(clean.lower())
+            courses.append(clean)
+
+    teachers: List[str] = []
+    seen_t: set = set()
+    for name in list(ai_intel.get("teachers") or []) + list(kw["teachers"]) + list(
+        expanded.get("teachers") or []
+    ):
+        clean = " ".join(str(name).split()).strip()
+        if clean and clean.lower() not in seen_t:
+            seen_t.add(clean.lower())
+            teachers.append(clean)
+
     profile = dict(profile)
     profile["courses"] = courses[:12]
     profile["teachers"] = teachers[:6]
     profile["queries"] = course_search_queries(profile["courses"], profile["teachers"])
-    profile["expanded_by_model"] = bool(expanded.get("used_model"))
+    profile["expanded_by_model"] = bool(ai_intel.get("used_ai") or expanded.get("used_model"))
     return profile
+
+
+def _build_official_assets(
+    entity_name: str,
+    catalog: Optional[dict],
+    edtech_profile: dict,
+) -> tuple:
+    """Discover free-AI EdTech intel + build the official ecosystem exclusion fingerprint."""
+    from core.official_assets import discover_edtech_intel, extract_official_assets
+
+    catalog = catalog or {}
+    titles = [e.get("title") or "" for e in (catalog.get("entries") or [])[:60]]
+    playlists = [
+        (p.get("title") if isinstance(p, dict) else str(p))
+        for p in (edtech_profile.get("playlists") or [])[:30]
+    ]
+    catalog_text = "\n".join(t for t in playlists + titles if t)
+
+    ai_intel: Dict[str, Any] = {}
+    try:
+        ai_intel = discover_edtech_intel(entity_name, catalog_text=catalog_text)
+        if ai_intel.get("used_ai"):
+            logger.info(
+                "AI EdTech intel (%s): %d paid courses, %d teachers, %d official channels, %d domains",
+                ai_intel.get("provider"),
+                len(ai_intel.get("paid_courses") or []),
+                len(ai_intel.get("teachers") or []),
+                len(ai_intel.get("official_channels") or []),
+                len(ai_intel.get("official_domains") or []),
+            )
+    except Exception as exc:
+        logger.warning("AI EdTech intel discovery skipped: %s", exc)
+
+    official_ch_meta: Dict[str, dict] = {}
+    off_ids = list(catalog.get("channel_ids") or [])
+    if off_ids and yt_client is not None and hasattr(yt_client, "get_channels_batch"):
+        try:
+            official_ch_meta = yt_client.get_channels_batch(off_ids) or {}
+        except Exception as exc:
+            logger.info("Official channel metadata lookup skipped: %s", exc)
+
+    assets = extract_official_assets(
+        entity_name=entity_name,
+        catalog=catalog,
+        official_channel_meta=official_ch_meta,
+        ai_intel=ai_intel,
+    )
+    for ch in edtech_profile.get("channels") or []:
+        if ch.get("title"):
+            assets["channel_titles"].add(str(ch["title"]).strip())
+    return assets, ai_intel
 
 
 def _telegram_terms(profile: dict) -> List[str]:
@@ -597,9 +672,27 @@ def _do_scan_work(
                 len(catalog.get("channel_ids") or []),
             )
 
+        official_assets: dict = {}
         if want_piracy:
+            db.update_scan_progress(scan_id, "Learning paid courses and official sister channels with AI...")
+            official_assets, ai_intel = _build_official_assets(entity_name, catalog, edtech_profile)
+            # Keep catalog synced with discovered official sister channel IDs & titles
+            catalog["channel_ids"] = set(catalog.get("channel_ids") or set()) | set(
+                official_assets.get("channel_ids") or set()
+            )
+            catalog["channel_titles"] = set(catalog.get("channel_titles") or set()) | set(
+                official_assets.get("channel_titles") or set()
+            )
+            fn.note("official_ecosystem", {
+                "channel_ids": len(official_assets.get("channel_ids") or []),
+                "channel_titles": sorted(official_assets.get("channel_titles") or [])[:12],
+                "domains": sorted(official_assets.get("domains") or [])[:6],
+                "telegram_whitelisted": sorted(official_assets.get("telegram_handles") or [])[:8],
+            })
             try:
-                edtech_profile = _learn_course_keywords(entity_name, catalog, edtech_profile)
+                edtech_profile = _learn_course_keywords(
+                    entity_name, catalog, edtech_profile, ai_intel=ai_intel
+                )
                 fn.note("edtech_keywords", {
                     "courses": edtech_profile["courses"][:12],
                     "teachers": edtech_profile["teachers"][:6],
@@ -622,12 +715,6 @@ def _do_scan_work(
         known_all = list(known_channels or [])
         known_all += [c for c in feedback["channels"] if c not in known_all]
         fn.note("feedback", {"channels": len(feedback["channels"]), "title_queries": len(feedback["titles"])})
-
-        titles = set(catalog.get("channel_titles") or [])
-        for ch in edtech_profile.get("channels") or []:
-            if ch.get("title"):
-                titles.add(ch["title"])
-        catalog["channel_titles"] = titles
 
         # ----- Phase 1: Discovery -----
         learned = edtech_profile.get("courses") or []
@@ -671,6 +758,7 @@ def _do_scan_work(
         raw_videos = annotate_and_prioritize(
             raw_videos, catalog=catalog, drop_official=want_piracy, entity_name=entity_name,
             course_terms=edtech_profile.get("courses") or None,
+            official_assets=official_assets or None,
         )
         if len(raw_videos) > ENRICH_MAX_VIDEOS:
             fn.drop_many([v["video_id"] for v in raw_videos[ENRICH_MAX_VIDEOS:]], "cap", "enrich_cap")
@@ -730,11 +818,12 @@ def _do_scan_work(
         logger.info("Phase 1b complete: enriched %d videos, %d channels", len(raw_videos), len(channel_map))
         fn.stage("enriched", len(raw_videos))
 
-        # ----- Phase 1c: re-rank with full metadata, then cut to the analysis budget -----
-        db.update_scan_progress(scan_id, "Ranking candidates by evidence (titles, durations, links)...")
+        # ----- Phase 1c: re-rank with full metadata + pirate channel profile (subs/views/age) -----
+        db.update_scan_progress(scan_id, "Ranking candidates by pirate profile (subs, views, links, titles)...")
         raw_videos = annotate_and_prioritize(
-            raw_videos, catalog=catalog, drop_official=want_piracy, entity_name=entity_name,
-            course_terms=edtech_profile.get("courses") or None,
+            raw_videos, catalog=catalog, channel_map=channel_map, drop_official=want_piracy,
+            entity_name=entity_name, course_terms=edtech_profile.get("courses") or None,
+            official_assets=official_assets or None,
         )
         if len(raw_videos) > max_results:
             for v in raw_videos[max_results:]:
@@ -774,10 +863,11 @@ def _do_scan_work(
             }
         fn.stage("verified", sum(1 for v in raw_videos if (v.get("fingerprint_match") or {}).get("is_match")))
 
-        # ----- Phase 2: AI Classification (one signal among several) -----
-        db.update_scan_progress(scan_id, f"Classifying {len(raw_videos)} videos with AI...")
+        # ----- Phase 2: Free AI Classification (batched EdTech piracy judge) -----
+        db.update_scan_progress(scan_id, f"Classifying top candidates with AI...")
         text_results = batch_classify_text(
-            raw_videos, entity_name, entity_type, scan_type, channel_map
+            raw_videos, entity_name, entity_type, scan_type, channel_map,
+            official_assets=official_assets or None,
         )
 
         thumb_results: List[dict] = []
@@ -785,7 +875,8 @@ def _do_scan_work(
             txt = text_results[i]
             if (
                 do_thumbnails
-                and txt.get("classification") != "LEGITIMATE"
+                and want_defamatory
+                and txt.get("classification") == "DEFAMATORY"
                 and v.get("thumbnail_url")
             ):
                 db.update_scan_progress(scan_id, f"Analyzing thumbnails ({i+1}/{len(raw_videos)})...")
@@ -855,6 +946,7 @@ def _do_scan_work(
                 ch_info = channel_map.get(v.get("channel_id", ""))
                 keep, why = keep_piracy_hit(
                     v, entity_name, ch_info, catalog.get("channel_titles"),
+                    official_assets=official_assets or None,
                 )
                 if not keep:
                     legitimate_count += 1
@@ -891,14 +983,18 @@ def _do_scan_work(
                 else:
                     fn.drop(v["video_id"], "classify", "no_piracy_evidence")
 
-        # Phase C bridge: harvest Telegram seeds from piracy-relevant descriptions
+        # Phase C bridge: harvest Telegram seeds from non-official piracy videos only
         tg_seed_count = 0
         if want_piracy:
             bridge_pool = pirated + [
                 v for v in scored
                 if (v.get("heuristic") or {}).get("heuristic_score", 0) >= 40
             ]
-            tg_seeds = seeds_from_videos(bridge_pool or scored)
+            off_tg = set(official_assets.get("telegram_handles") or set())
+            tg_seeds = [
+                s for s in seeds_from_videos(bridge_pool or scored)
+                if not (s.get("kind") == "public" and str(s.get("value") or "").lstrip("@").lower() in off_tg)
+            ]
             if tg_seeds:
                 db.save_telegram_seeds(entity_name, tg_seeds, scan_id=scan_id)
                 tg_seed_count = len(tg_seeds)
@@ -1014,8 +1110,11 @@ def _do_telegram_scan_work(
                         scan_id,
                         "YouTube cookies not set; matching Telegram files by title and duration...",
                     )
+        official_assets, ai_intel = _build_official_assets(entity_name, catalog, edtech_profile)
         try:
-            edtech_profile = _learn_course_keywords(entity_name, catalog, edtech_profile)
+            edtech_profile = _learn_course_keywords(
+                entity_name, catalog, edtech_profile, ai_intel=ai_intel
+            )
             fn.note("edtech_keywords", {
                 "courses": edtech_profile["courses"][:12],
                 "teachers": edtech_profile["teachers"][:6],
@@ -1037,6 +1136,7 @@ def _do_telegram_scan_work(
             progress_cb=_prog,
             catalog=catalog,
             extra_terms=_telegram_terms(edtech_profile),
+            official_assets=official_assets,
         )
 
         if result.get("seeds"):
@@ -1694,12 +1794,15 @@ def auth_me():
 
 @app.route("/health", methods=["GET"])
 def health():
+    from core.llm_client import provider_status
+
     return jsonify({
         "ok": True,
         "service": "Unified Content Detection System",
         "database": db.db_status(),
         "youtube_api": yt_client.quota_status,
         "telegram": telegram_status(),
+        "ai": provider_status(),
         "monitors": len(db.list_monitors()),
         "alerts_unread": db.count_alerts(unread_only=True),
         "auth_configured": _auth_configured(),

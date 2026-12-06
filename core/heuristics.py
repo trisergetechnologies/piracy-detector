@@ -1,25 +1,29 @@
-"""Cheap evidence heuristics for piracy candidates.
+"""EdTech piracy heuristics & candidate ranking.
 
-Used to:
-  - Rank discovery results BEFORE any cut, so evidence decides what is analyzed
-  - Supply signals to the scorer (catalog title match, duration match, links)
-
-No popularity signal (views, subscribers, likes) is used anywhere here: a
-pirated copy with 12 views ranks exactly like one with 1.2M views.
+Ranks discovery candidates BEFORE any cut so real pirate re-uploaders
+(typically small channels, low views, young accounts, piracy links/wording,
+or matching official lectures) rise to the top while official/sister channels
+and unrelated big rival institutes drop out.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from config import (
     CATALOG_TITLE_MATCH_THRESHOLD,
     DURATION_MATCH_TOLERANCE_RATIO,
     DURATION_MATCH_TOLERANCE_SECONDS,
+    PIRACY_LOW_VIEW_COPY,
     PIRACY_MIN_DURATION_SECONDS,
+    PIRACY_RIVAL_CHANNEL_SUBS,
+    PIRACY_SMALL_CHANNEL_SUBS,
+    PIRACY_TINY_CHANNEL_SUBS,
     PIRACY_TITLE_KEYWORDS,
+    PIRACY_VERY_LOW_VIEW_COPY,
 )
 from core.catalog import best_catalog_match
 from core.edtech_keywords import channel_matches_known
@@ -29,8 +33,15 @@ logger = logging.getLogger(__name__)
 
 _TELEGRAM_RE = re.compile(r"(t\.me/|telegram\.me/|telegram|tg://)", re.IGNORECASE)
 _FILE_SHARE_RE = re.compile(
-    r"(drive\.google\.com|mega\.nz|mediafire\.com|dropbox\.com|terabox)",
+    r"(drive\.google\.com|mega\.nz|mediafire\.com|dropbox\.com|terabox|1024terabox|pdisk|mdisk)",
     re.IGNORECASE,
+)
+_SHORT_LINK_RE = re.compile(r"(bit\.ly/|linktr\.ee/|cutt\.ly/|tinyurl\.com/|rb\.gy/)", re.IGNORECASE)
+_PIRATE_CHANNEL_WORDS = (
+    "free", "leaked", "leak", "pirate", "batch", "notes", "pdf", "telegram",
+    "dump", "archive", "backup", "unofficial", "fan", "club", "study hub",
+    "study point", "study zone", "free course", "paid course", "all lecture",
+    "recorded", "vod", "materials", "aspirant", "aspirants",
 )
 
 
@@ -47,14 +58,26 @@ def durations_match(a: int, b: int) -> bool:
     return abs(a - b) <= tol
 
 
+def _channel_age_days(channel_info: Optional[dict]) -> Optional[int]:
+    created = ((channel_info or {}).get("snippet") or {}).get("publishedAt") or ""
+    if not created:
+        return None
+    try:
+        created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        return max((datetime.now(created_dt.tzinfo) - created_dt).days, 0)
+    except Exception:
+        return None
+
+
 def piracy_heuristic_score(
     video: dict,
     catalog: Optional[dict] = None,
-    channel_map: Optional[Dict[str, dict]] = None,  # kept for call compatibility; unused
+    channel_map: Optional[Dict[str, dict]] = None,
     entity_name: str = "",
     course_terms: Optional[List[str]] = None,
+    official_assets: Optional[dict] = None,
 ) -> Dict[str, Any]:
-    """Score how much evidence there is that a video is a re-upload (0-100 + signals)."""
+    """Score how much evidence there is that a video is an EdTech piracy re-upload (0-100)."""
     catalog = catalog or {}
     official_ids = catalog.get("video_ids") or set()
     official_channels = catalog.get("channel_ids") or set()
@@ -65,15 +88,24 @@ def piracy_heuristic_score(
     title = video.get("title") or ""
     desc = video.get("description") or ""
     channel_id = video.get("channel_id") or ""
+    channel_title = video.get("channel_title") or ""
     duration = safe_int(video.get("duration_seconds"))
+    channel_info = (channel_map or {}).get(channel_id) if channel_id else None
 
     signals: List[str] = []
     score = 0.0
 
-    channel_title = video.get("channel_title") or ""
-    if vid in official_ids or channel_id in official_channels or channel_matches_known(
-        entity_name, channel_title, catalog.get("channel_titles"),
-    ):
+    # --- Official / sister channel exclusion ---
+    is_off = (
+        vid in official_ids
+        or channel_id in official_channels
+        or channel_matches_known(entity_name, channel_title, catalog.get("channel_titles"))
+    )
+    if not is_off and official_assets:
+        from core.official_assets import is_official_youtube_video
+
+        is_off, _ = is_official_youtube_video(video, channel_info, entity_name, official_assets)
+    if is_off:
         return {
             "heuristic_score": 0.0,
             "is_official": True,
@@ -82,24 +114,29 @@ def piracy_heuristic_score(
             "priority": -1,
         }
 
-    # Long-form lecture shape
+    # --- Long-form lecture shape ---
     if duration >= PIRACY_MIN_DURATION_SECONDS:
-        score += 15
+        score += 14
         signals.append("long_duration")
     elif duration >= 300:
         score += 6
         signals.append("medium_duration")
 
-    # Description bait
-    if _TELEGRAM_RE.search(desc):
-        score += 15
+    # --- Description bait links ---
+    has_tg = bool(_TELEGRAM_RE.search(desc))
+    has_share = bool(_FILE_SHARE_RE.search(desc))
+    if has_tg:
+        score += 18
         signals.append("telegram_in_desc")
-    if _FILE_SHARE_RE.search(desc):
-        score += 10
+    if has_share:
+        score += 15
         signals.append("file_share_in_desc")
+    if _SHORT_LINK_RE.search(desc) and has_piracy_keyword(f"{title} {desc}"):
+        score += 8
+        signals.append("short_link_with_bait")
 
     if has_piracy_keyword(title):
-        score += 10
+        score += 12
         signals.append("piracy_title_kw")
 
     blob = f"{title} {desc}".lower()
@@ -114,7 +151,7 @@ def piracy_heuristic_score(
             signals.append(f"course_mention:{term.strip()}")
             break
 
-    # Same title as an official video (re-titling aside, the cheapest strong signal)
+    # --- Official catalog title & duration match ---
     catalog_match = best_catalog_match(
         title, title_index, threshold=CATALOG_TITLE_MATCH_THRESHOLD
     )
@@ -126,23 +163,60 @@ def piracy_heuristic_score(
             score += 20 + min(sim, 1.0) * 15
             signals.append(f"catalog_title_match:{sim}")
         else:
-            # Shares only the catalog's common course words: same subject,
-            # not evidence of a copy. Keeps a small ranking nudge only.
             score += 5
             signals.append(f"generic_title_overlap:{sim}")
         if same_duration:
             score += 25
             signals.append("duration_match_official")
     elif duration >= 300 and duration_map:
-        # Re-titled copy: same length as some official video. Weak alone
-        # (coincidences happen), so it only raises priority for content checks.
         for off_vid, off_dur in duration_map.items():
             if abs(duration - safe_int(off_dur)) <= 1:
                 score += 12
                 signals.append(f"duration_equals_official:{off_vid}")
                 break
 
-    score = min(score, 100.0)
+    # --- EdTech Pirate-Channel Profile (subscribers, views, age, channel name) ---
+    subs_raw = ((channel_info or {}).get("statistics") or {}).get("subscriberCount")
+    subs = safe_int(subs_raw) if subs_raw not in (None, "") else None
+    views = safe_int(video.get("view_count")) if video.get("view_count") is not None else None
+
+    if subs is not None:
+        if subs < PIRACY_TINY_CHANNEL_SUBS:
+            score += 15
+            signals.append(f"small_channel:{subs}")
+        elif subs < PIRACY_SMALL_CHANNEL_SUBS:
+            score += 9
+            signals.append(f"small_channel:{subs}")
+        elif subs >= PIRACY_RIVAL_CHANNEL_SUBS:
+            signals.append(f"large_channel:{subs}")
+            # Large established channels are usually rivals/news unless they match
+            # exact official content or post piracy links.
+            if not (has_tg or has_share or "duration_match_official" in signals):
+                score -= 22
+
+    if views is not None:
+        if views < PIRACY_VERY_LOW_VIEW_COPY:
+            score += 8
+            signals.append(f"low_views:{views}")
+        elif views < PIRACY_LOW_VIEW_COPY:
+            score += 4
+            signals.append(f"low_views:{views}")
+
+    age_days = _channel_age_days(channel_info)
+    if age_days is not None and age_days < 180:
+        score += 8
+        signals.append(f"new_channel:{age_days}d")
+
+    ch_low = channel_title.lower()
+    if ch_low and any(w in ch_low for w in _PIRATE_CHANNEL_WORDS):
+        score += 8
+        signals.append("pirate_channel_name")
+
+    if duration >= PIRACY_MIN_DURATION_SECONDS and video.get("comment_count") == 0 and views and views >= 50:
+        score += 5
+        signals.append("comments_disabled_or_zero")
+
+    score = max(0.0, min(score, 100.0))
     return {
         "heuristic_score": round(score, 1),
         "is_official": False,
@@ -153,7 +227,7 @@ def piracy_heuristic_score(
 
 
 def _mark_bulk_channels(videos: List[dict]) -> None:
-    """A channel hosting several official-titled videos is a dump channel."""
+    """A channel hosting several official-titled or pirate-signalled videos is a dump channel."""
     per_channel: Dict[str, int] = {}
     for v in videos:
         sigs = (v.get("heuristic") or {}).get("signals") or []
@@ -175,8 +249,9 @@ def annotate_and_prioritize(
     drop_official: bool = True,
     entity_name: str = "",
     course_terms: Optional[List[str]] = None,
+    official_assets: Optional[dict] = None,
 ) -> List[dict]:
-    """Attach heuristic fields and sort by evidence (stable; never by popularity)."""
+    """Attach heuristic + pirate-profile fields and sort by piracy evidence."""
     from core import funnel
 
     kept: List[dict] = []
@@ -184,7 +259,12 @@ def annotate_and_prioritize(
 
     for v in videos:
         h = piracy_heuristic_score(
-            v, catalog=catalog, entity_name=entity_name, course_terms=course_terms,
+            v,
+            catalog=catalog,
+            channel_map=channel_map,
+            entity_name=entity_name,
+            course_terms=course_terms,
+            official_assets=official_assets,
         )
         if h["is_official"] and drop_official:
             dropped_official.append(v.get("video_id", ""))
@@ -208,15 +288,15 @@ def annotate_and_prioritize(
 
 def select_channels_for_deep_crawl(
     videos: List[dict],
-    channel_map: Optional[Dict[str, dict]] = None,  # unused: no subscriber filter
+    channel_map: Optional[Dict[str, dict]] = None,
     official_channel_ids: Optional[set] = None,
     max_channels: int = 25,
-    max_subscribers: int = 0,  # ignored; kept for call compatibility
+    max_subscribers: int = 0,
     catalog: Optional[dict] = None,
     entity_name: str = "",
+    official_assets: Optional[dict] = None,
 ) -> List[str]:
-    """Pick channels to crawl by evidence only: official-titled uploads,
-    piracy wording, Telegram/drive links, lecture-length videos."""
+    """Pick suspicious channels to crawl (preferring small dump channels & evidence)."""
     official_channel_ids = official_channel_ids or set()
     best: Dict[str, float] = {}
     count: Dict[str, int] = {}
@@ -225,13 +305,20 @@ def select_channels_for_deep_crawl(
         cid = v.get("channel_id") or ""
         if not cid or cid in official_channel_ids:
             continue
-        h = v.get("heuristic") or piracy_heuristic_score(v, catalog=catalog, entity_name=entity_name)
+        h = v.get("heuristic") or piracy_heuristic_score(
+            v,
+            catalog=catalog,
+            channel_map=channel_map,
+            entity_name=entity_name,
+            official_assets=official_assets,
+        )
+        if h.get("is_official"):
+            continue
         s = float(h.get("heuristic_score") or 0)
         best[cid] = max(best.get(cid, 0.0), s)
         if s >= 20:
             count[cid] = count.get(cid, 0) + 1
 
-    # Several suspicious uploads from one channel outrank a single one.
     ranked = sorted(
         best.items(),
         key=lambda x: x[1] + min(count.get(x[0], 0), 5) * 6,

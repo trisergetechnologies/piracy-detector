@@ -72,6 +72,12 @@ logger = logging.getLogger(__name__)
 
 ProgressCb = Optional[Callable[[str], None]]
 _AV_EXTS = (".mp4", ".mkv", ".avi", ".mov", ".webm", ".mp3", ".m4a", ".ogg", ".wav")
+_UNRELATED_CHANNEL_RE = re.compile(
+    r"\b(movies?|webseries|web\s*series|anime|dubbed|hollywood|bollywood|tollywood|"
+    r"hd\s*movie|full\s*movie|sakamoto|dream11|fantasy\s*cricket|colour\s*trading|"
+    r"color\s*trading|binary\s*trading|forex\s*signals?|crypto\s*signals?|betting|casino|18\+|porn)\b",
+    re.IGNORECASE,
+)
 
 
 def _progress(cb: ProgressCb, msg: str) -> None:
@@ -326,6 +332,7 @@ async def _scan_async(
     progress_cb: ProgressCb = None,
     catalog: Optional[dict] = None,
     extra_terms: Optional[List[str]] = None,
+    official_assets: Optional[dict] = None,
 ) -> Dict[str, Any]:
     fn = funnel.current()
     client = _build_client()
@@ -434,6 +441,14 @@ async def _scan_async(
             stats["channels_attempted"] += 1
             label = seed.get("value")
 
+            # Skip clearly unrelated movie/anime/betting/trading channels before calling Telegram API.
+            raw_seed_label = f"{seed.get('title') or ''} {label or ''}"
+            if _UNRELATED_CHANNEL_RE.search(raw_seed_label) and not any(
+                t.lower() in raw_seed_label.lower() for t in _entity_terms(entity_name)
+            ):
+                fn.drop(f"telegram:{label}", "filter", "unrelated_channel")
+                continue
+
             _progress(
                 progress_cb,
                 f"Telegram: reading {label} ({stats['channels_attempted']}/{max_channels})",
@@ -482,11 +497,22 @@ async def _scan_async(
             stats["channels_scanned"] += 1
             stats["messages_scanned"] += len(messages)
 
-            # A Telegram blue tick is not this institution. Only the channels the
-            # scan was given as official are skipped.
+            # Skip unrelated entertainment/spam channels after reading channel metadata.
+            profile = f"{meta.get('title') or ''} {meta.get('about') or ''}".lower()
+            brand_terms_l = [t.lower() for t in _entity_terms(entity_name)]
+            if _UNRELATED_CHANNEL_RE.search(profile) and not any(t in profile for t in brand_terms_l):
+                fn.drop(f"telegram:{label}", "filter", "unrelated_channel")
+                continue
+
+            # Auto-exclude official & sister Telegram channels (manual list +
+            # handles extracted from official YouTube descriptions + official domains/titles).
             is_official = is_official_telegram_channel(
                 official_usernames, seed=seed, meta=meta
             ) or channel_is_official(entity_name, meta.get("title") or "")
+            if not is_official and official_assets:
+                from core.official_assets import is_official_telegram_profile
+
+                is_official = is_official_telegram_profile(meta, seed, entity_name, official_assets)
             if is_official:
                 _progress(
                     progress_cb,
@@ -494,7 +520,6 @@ async def _scan_async(
                     "(link discovery only; posts not flagged)",
                 )
 
-            profile = f"{meta.get('title') or ''} {meta.get('about') or ''}".lower()
             channel_names_entity = any(t in profile for t in terms_l)
 
             entity_hit_messages = 0
@@ -739,6 +764,7 @@ def run_telegram_scan(
     progress_cb: ProgressCb = None,
     catalog: Optional[dict] = None,
     extra_terms: Optional[List[str]] = None,
+    official_assets: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Sync entrypoint for Flask workers.
 
@@ -749,6 +775,8 @@ def run_telegram_scan(
     man_seeds = parse_manual_seeds(manual_seeds)
     seeds = merge_seed_lists(man_seeds, yt_seeds)
     official = official_telegram_usernames(official_telegram)
+    if official_assets:
+        official = official | set(official_assets.get("telegram_handles") or set())
 
     base = {
         "ok": True,
@@ -797,8 +825,21 @@ def run_telegram_scan(
             progress_cb=progress_cb,
             catalog=catalog,
             extra_terms=extra_terms,
+            official_assets=official_assets,
         )
     )
+    if result.get("hits"):
+        try:
+            from core.content_analyzer import judge_telegram_hits
+
+            result["hits"] = judge_telegram_hits(
+                result["hits"],
+                entity_name=entity_name,
+                courses=extra_terms,
+                official_assets=official_assets,
+            )
+        except Exception as exc:
+            logger.warning("Telegram AI verification skipped: %s", exc)
     result["mode"] = "full"
     result["youtube_bridge_seeds"] = len(yt_seeds)
     result["manual_seeds"] = len(man_seeds)

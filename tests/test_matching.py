@@ -84,12 +84,12 @@ def _video(**kw):
     return base
 
 
-def test_heuristics_ignore_popularity():
+def test_heuristics_prioritize_low_views_and_small_channels():
     cat = _catalog()
     low = piracy_heuristic_score(_video(view_count=12), cat, entity_name="Brand")
     high = piracy_heuristic_score(_video(view_count=5_000_000), cat, entity_name="Brand")
-    assert low["heuristic_score"] == high["heuristic_score"]
-    assert low["priority"] == high["priority"]
+    assert low["heuristic_score"] > high["heuristic_score"]
+    assert low["priority"] > high["priority"]
 
 
 def test_title_and_duration_match_are_signals():

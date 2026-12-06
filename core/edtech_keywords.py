@@ -491,15 +491,25 @@ def _ollama_complete(prompt: str) -> str:
     return ((body.get("message") or {}).get("content")) or ""
 
 
+def _free_ai_complete(prompt: str) -> str:
+    """Use free AI provider (Gemini Free -> Groq Free -> Ollama)."""
+    from core.llm_client import complete_json
+
+    parsed, provider = complete_json(prompt, timeout=25)
+    if parsed is None:
+        raise RuntimeError("No free AI provider available")
+    return json.dumps(parsed)
+
+
 def refine_courses_with_model(
     entity_name: str,
     source_text: str,
     complete=None,
 ) -> Dict[str, Any]:
-    """Ask a local model to name courses that are already in *source_text*.
+    """Ask a free AI model to name courses that are already in *source_text*.
 
-    complete is injectable for tests. When omitted, Ollama is called if query
-    expansion is enabled. A failure leaves the caller with the raw titles.
+    complete is injectable for tests. When omitted, uses the free AI router
+    (Gemini Free -> Groq Free -> Ollama). A failure leaves raw titles intact.
     """
     from config import QUERY_EXPAND_ENABLED
 
@@ -508,7 +518,7 @@ def refine_courses_with_model(
     if len(text) < 20 or not QUERY_EXPAND_ENABLED:
         return empty
     if complete is None:
-        complete = _ollama_complete
+        complete = _free_ai_complete
     prompt = (
         f"Institution: {entity_name}\n"
         "The lines below are real public titles from this institution. "
@@ -522,7 +532,7 @@ def refine_courses_with_model(
     try:
         raw = complete(prompt)
     except Exception as exc:
-        logger.info("Local query model unavailable, using retrieved titles only: %s", exc)
+        logger.info("Free query model unavailable, using retrieved titles only: %s", exc)
         return empty
     grounded = ground_proposals(entity_name, _parse_json_object(raw), text)
     grounded["used_model"] = True
@@ -641,7 +651,10 @@ def find_official_channels(entity_name: str, yt_client, limit: int = 5) -> List[
     def _take(rows: List[dict], source: str) -> None:
         for row in rows or []:
             cid = row.get("channel_id") or ""
-            score = score_channel_title(name, row.get("title") or "")
+            title = row.get("title") or ""
+            score = score_channel_title(name, title)
+            if score < 85 and channel_is_official(name, title):
+                score = 90
             if not cid or cid in seen or score < 85:
                 continue
             seen.add(cid)
