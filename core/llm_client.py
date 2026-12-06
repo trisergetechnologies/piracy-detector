@@ -194,6 +194,10 @@ def _extract_gemini_text(data: dict) -> str:
     if not candidates:
         return ""
     parts = (candidates[0].get("content") or {}).get("parts") or []
+    answer_parts = [str(p.get("text") or "") for p in parts if not p.get("thought")]
+    text = "".join(answer_parts).strip()
+    if text:
+        return text
     return "".join(str(p.get("text") or "") for p in parts)
 
 
@@ -211,17 +215,20 @@ def _call_gemini(
     if cfg_base and "aiplatform.googleapis.com" in cfg_base and "/publishers/google" not in cfg_base:
         cfg_base = cfg_base.rstrip("/") + ("/publishers/google" if "/v1" in cfg_base else "/v1beta1/publishers/google")
 
-    def _make_body(with_search: bool) -> Dict[str, Any]:
+    def _make_body(with_search: bool, json_mode: bool = True, minimal: bool = False) -> Dict[str, Any]:
         b: Dict[str, Any] = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.1},
         }
         if system:
             b["systemInstruction"] = {"parts": [{"text": system}]}
+        if minimal:
+            return b
+        gen_cfg: Dict[str, Any] = {"temperature": 0.1}
         if with_search:
             b["tools"] = [{"google_search": {}}]
-        else:
-            b["generationConfig"]["responseMimeType"] = "application/json"
+        elif json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        b["generationConfig"] = gen_cfg
         return b
 
     # Build candidate (base_url, model) attempts; cached working pair goes first.
@@ -234,17 +241,11 @@ def _call_gemini(
     if cfg_model != "gemini-flash-latest":
         attempts.append((primary_base, "gemini-flash-latest"))
 
-    # If AI Studio rejects an "AQ." key (e.g. Vertex AI Express key), fall back to
-    # Vertex Express endpoints automatically.
-    if not cfg_base and api_key.startswith("AQ."):
-        attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash"))
-        attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash-lite"))
-        attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.5-flash"))
-        attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.0-flash"))
-
     seen_attempts = set()
+    primary_err = ""
     last_err = ""
     discovered_checked = False
+    vertex_queued = False
 
     idx = 0
     while idx < len(attempts):
@@ -254,17 +255,26 @@ def _call_gemini(
             continue
         seen_attempts.add((base_url, model))
 
-        resp = _gemini_post(base_url, model, api_key, _make_body(use_search), timeout)
+        resp = _gemini_post(base_url, model, api_key, _make_body(use_search, json_mode=not use_search), timeout)
 
-        # If google_search tool caused 400 on this model, retry plain JSON mode immediately.
+        # If google_search tool caused 400, retry JSON mode; if still 400, retry minimal body.
         if resp.status_code == 400 and use_search:
-            resp = _gemini_post(base_url, model, api_key, _make_body(False), timeout)
+            resp = _gemini_post(base_url, model, api_key, _make_body(False, json_mode=True), timeout)
+        if resp.status_code == 400:
+            resp = _gemini_post(base_url, model, api_key, _make_body(False, json_mode=False, minimal=True), timeout)
+
+        # One quick retry on transient upstream 5xx.
+        if resp.status_code in (500, 502, 503, 504):
+            time.sleep(1.0)
+            resp = _gemini_post(base_url, model, api_key, _make_body(False, json_mode=True), timeout)
 
         if resp.status_code == 200:
             _resolved_gemini_target = (base_url, model)
             return _extract_gemini_text(resp.json())
 
-        last_err = f"HTTP {resp.status_code} ({model}): {resp.text[:180]}"
+        last_err = f"HTTP {resp.status_code} ({model}): {resp.text[:220]}"
+        if not primary_err and base_url == primary_base:
+            primary_err = last_err
 
         if resp.status_code == 429:
             _mark_down("gemini", last_err, seconds=90)
@@ -279,12 +289,17 @@ def _call_gemini(
                 logger.info("Auto-discovered working Gemini model: %s", discovered)
             continue
 
-        # 401/403 on AI Studio with AQ. key -> keep going to try Vertex Express fallback.
-        if resp.status_code in (401, 403):
+        # Only try Vertex Express fallback if AI Studio rejected auth (401/403) on an AQ. key.
+        if resp.status_code in (401, 403) and base_url == _GEMINI_STUDIO_BASE and not cfg_base and api_key.startswith("AQ.") and not vertex_queued:
+            vertex_queued = True
+            attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash"))
+            attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash-lite"))
+            attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.5-flash"))
             continue
 
-    _mark_down("gemini", last_err or "Gemini request failed", seconds=300)
-    raise RuntimeError(last_err or "Gemini request failed")
+    final_err = primary_err or last_err or "Gemini request failed"
+    _mark_down("gemini", final_err, seconds=300)
+    raise RuntimeError(final_err)
 
 
 def _call_groq(
