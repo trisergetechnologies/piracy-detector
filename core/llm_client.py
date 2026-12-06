@@ -29,6 +29,7 @@ _FATAL_STATUSES = (401, 403, 429)
 _KEY_IN_URL_RE = re.compile(r"([?&]key=)[^&\s]+", re.IGNORECASE)
 
 _GEMINI_STUDIO_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_GEMINI_VERTEX_V1_BASE = "https://aiplatform.googleapis.com/v1/publishers/google"
 _GEMINI_VERTEX_BASE = "https://aiplatform.googleapis.com/v1beta1/publishers/google"
 _GEMINI_FALLBACK_MODELS = (
     "gemini-flash-latest",
@@ -233,9 +234,11 @@ def _call_gemini(
     if cfg_model != "gemini-flash-latest":
         attempts.append((primary_base, "gemini-flash-latest"))
 
-    # If the user pasted a Vertex AI Express key (AQ.) without setting GEMINI_BASE_URL,
-    # try Vertex Express automatically if AI Studio rejects the key or model.
+    # If AI Studio rejects an "AQ." key (e.g. Vertex AI Express key), fall back to
+    # Vertex Express endpoints automatically.
     if not cfg_base and api_key.startswith("AQ."):
+        attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash"))
+        attempts.append((_GEMINI_VERTEX_V1_BASE, "gemini-2.5-flash-lite"))
         attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.5-flash"))
         attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.0-flash"))
 
