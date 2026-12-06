@@ -285,12 +285,15 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
     title_sim = float(cm.get("similarity") or 0)
     same_duration = "duration_match_official" in signals
     official_title = cm.get("official_title") or ""
-    has_bait_link = "telegram_in_desc" in signals or "file_share_in_desc" in signals
+    has_tg_link = "telegram_in_desc" in signals
+    has_share_link = "file_share_in_desc" in signals
+    has_bait_link = has_tg_link or has_share_link
     is_small = any(str(s).startswith("small_channel:") for s in signals)
-    is_low_views = any(str(s).startswith("low_views:") for s in signals)
-    names_target = "brand_mention" in signals or any(
-        str(s).startswith("course_mention:") for s in signals
-    )
+    is_large = any(str(s).startswith("large_channel:") for s in signals)
+    is_low_views = (not is_large) and any(str(s).startswith("low_views:") for s in signals)
+    names_brand = "brand_mention" in signals
+    names_course = any(str(s).startswith("course_mention:") for s in signals)
+    names_target = names_brand or names_course
 
     if cm and same_duration:
         return {"tier": "likely", "confidence": 85 if title_sim >= 0.7 else 80,
@@ -300,10 +303,19 @@ def piracy_evidence(enriched_video: dict, text_result: Optional[dict] = None) ->
         return {"tier": "likely", "confidence": 78,
                 "reason": f"title matches official video '{official_title}' ({title_sim:.0%}) and "
                           f"AI classifier flagged it: {text_result.get('reason', '')}"}
-    if llm_pirated and (has_bait_link or (is_small and (names_target or "piracy_title_kw" in signals))):
+    if llm_pirated and not is_large and (has_bait_link or (is_small and (names_target or "piracy_title_kw" in signals))):
         return {"tier": "likely", "confidence": min(max(llm_conf, 74), 86),
                 "reason": f"small/unofficial piracy channel – AI verified: {text_result.get('reason', '')}"}
-    if has_bait_link and names_target and (is_small or is_low_views or "piracy_title_kw" in signals):
+    # A Telegram/file-share link promotes to LIKELY ONLY on a non-large channel
+    # that actually mentions the target brand (or a distinctive brand-bound course)
+    # AND has either a small-channel/low-view profile or piracy wording/file-share link.
+    if (
+        not is_large
+        and has_bait_link
+        and names_target
+        and (names_brand or has_share_link or "piracy_title_kw" in signals)
+        and (is_small or is_low_views or has_share_link or "piracy_title_kw" in signals)
+    ):
         return {"tier": "likely", "confidence": 76,
                 "reason": f"non-official channel naming target/course with Telegram or file-share "
                           f"redistribution link{llm_note}"}
@@ -397,33 +409,40 @@ def keep_piracy_hit(
 
     reason = str((video.get("score_result") or {}).get("reason") or "")
     tier = reason.split(":", 1)[0].strip().lower()
+    fm = video.get("fingerprint_match") or {}
+    signals = (video.get("heuristic") or {}).get("signals") or []
+    same_content = bool(fm.get("is_match")) or (
+        "duration_match_official" in signals
+        and any(str(s).startswith("catalog_title_match:") for s in signals)
+    )
+    subs_raw = ((channel_info or {}).get("statistics") or {}).get("subscriberCount")
+    is_large_rival = subs_raw not in (None, "") and safe_int(subs_raw) >= PIRACY_RIVAL_CHANNEL_SUBS
+
+    # Large established channels (>= 100K subs, e.g. Adda247 / Unacademy / rival institutes)
+    # are ONLY saved when there is concrete content proof (thumbnail/transcript/audio or
+    # exact title+duration copy) or explicit file-share leak proof — never for posting
+    # their own exam classes with their own Telegram link.
+    if is_large_rival and not same_content:
+        has_file_share = "file_share_in_desc" in signals or bool(_FILE_SHARE_RE.search(video.get("description") or ""))
+        if not (has_file_share and "brand_mention" in signals):
+            return False, "large_rival_channel"
+
     if tier in ("confirmed", "likely"):
         return True, ""
 
-    signals = (video.get("heuristic") or {}).get("signals") or []
-    desc = video.get("description") or ""
-    has_link = (
-        "telegram_in_desc" in signals
-        or "file_share_in_desc" in signals
-        or bool(_TELEGRAM_RE.search(desc))
-        or bool(_FILE_SHARE_RE.search(desc))
+    has_link = "telegram_in_desc" in signals or "file_share_in_desc" in signals
+    names_target = "brand_mention" in signals or any(
+        str(s).startswith("course_mention:") for s in signals
     )
-    if has_link:
+    if has_link and names_target:
         return True, ""
-
-    subs_raw = ((channel_info or {}).get("statistics") or {}).get("subscriberCount")
-    if subs_raw not in (None, "") and safe_int(subs_raw) >= PIRACY_RIVAL_CHANNEL_SUBS:
-        return False, "weak_without_copy_measure"
 
     titled = any(str(s).startswith("catalog_title_match:") for s in signals)
     timed = "duration_match_official" in signals or any(
         str(s).startswith("duration_equals_official") for s in signals
     )
-    names_target = "brand_mention" in signals or any(
-        str(s).startswith("course_mention:") for s in signals
-    )
     piracy_kw = "piracy_title_kw" in signals or "pirate_channel_name" in signals
-    ai_flagged = "ai classifier:" in reason.lower()
+    ai_flagged = "ai classifier:" in reason.lower() or "ai verified:" in reason.lower()
 
     if _quiet_copy_channel(video, channel_info) and (
         titled or timed or ai_flagged or (names_target and piracy_kw)

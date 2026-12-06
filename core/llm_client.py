@@ -2,6 +2,7 @@
 
 OpenAI is NEVER called unless LLM_PROVIDER=openai is explicitly set.
 Uses plain HTTP requests so no extra provider SDKs are required.
+Never puts API keys into URL query strings (prevents key leaks in logs).
 """
 
 from __future__ import annotations
@@ -22,14 +23,33 @@ logger = logging.getLogger(__name__)
 # stalls retrying a broken provider.
 _down_until: Dict[str, float] = {}
 _last_error: Dict[str, str] = {}
+_resolved_gemini_target: Optional[Tuple[str, str]] = None  # (base_url, model)
 
 _FATAL_STATUSES = (401, 403, 429)
+_KEY_IN_URL_RE = re.compile(r"([?&]key=)[^&\s]+", re.IGNORECASE)
+
+_GEMINI_STUDIO_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_GEMINI_VERTEX_BASE = "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+_GEMINI_FALLBACK_MODELS = (
+    "gemini-flash-latest",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
+)
+
+
+def _redact(text: str) -> str:
+    return _KEY_IN_URL_RE.sub(r"\1REDACTED", text or "")
 
 
 def reset_breakers() -> None:
-    """Clear cooldowns (useful in tests)."""
+    """Clear cooldowns & cached model resolution (useful in tests)."""
+    global _resolved_gemini_target
     _down_until.clear()
     _last_error.clear()
+    _resolved_gemini_target = None
 
 
 def _is_down(provider: str) -> bool:
@@ -37,9 +57,10 @@ def _is_down(provider: str) -> bool:
 
 
 def _mark_down(provider: str, reason: str, seconds: int = 300) -> None:
+    clean = _redact(reason)[:200]
     _down_until[provider] = time.time() + seconds
-    _last_error[provider] = reason[:200]
-    logger.warning("AI provider '%s' paused for %ds: %s", provider, seconds, reason[:200])
+    _last_error[provider] = clean
+    logger.warning("AI provider '%s' paused for %ds: %s", provider, seconds, clean)
 
 
 def configured_providers() -> List[str]:
@@ -81,6 +102,7 @@ def provider_status() -> Dict[str, Any]:
         "active": active_provider(),
         "configured": configured_providers(),
         "gemini_configured": bool(config.GEMINI_API_KEY),
+        "gemini_model": _resolved_gemini_target[1] if _resolved_gemini_target else config.GEMINI_MODEL,
         "groq_configured": bool(config.GROQ_API_KEY),
         "ollama_url": config.OLLAMA_BASE_URL,
         "last_errors": dict(_last_error),
@@ -109,49 +131,157 @@ def parse_json_payload(text: str) -> Any:
     return None
 
 
+def _discover_studio_flash_model(base_url: str, api_key: str, timeout: int = 12) -> Optional[str]:
+    """Query GET /v1beta/models to find a working generateContent Flash model for this key."""
+    try:
+        resp = requests.get(
+            f"{base_url}/models",
+            params={"pageSize": 200},
+            headers={"x-goog-api-key": api_key},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None
+        models = resp.json().get("models") or []
+    except Exception:
+        return None
+
+    usable: List[str] = []
+    for m in models:
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = str(m.get("name") or "").replace("models/", "").strip()
+        low = name.lower()
+        if not name or "flash" not in low:
+            continue
+        if any(skip in low for skip in ("image", "tts", "audio", "computer-use", "live", "embedding")):
+            continue
+        usable.append(name)
+
+    if not usable:
+        return None
+    for preferred in _GEMINI_FALLBACK_MODELS:
+        if preferred in usable:
+            return preferred
+    # Pick highest version flash model alphabetically descending
+    usable.sort(reverse=True)
+    return usable[0]
+
+
+def _gemini_post(
+    base_url: str,
+    model: str,
+    api_key: str,
+    body: Dict[str, Any],
+    timeout: int,
+) -> requests.Response:
+    url = f"{base_url}/models/{model}:generateContent"
+    return requests.post(
+        url,
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        },
+        json=body,
+        timeout=timeout,
+    )
+
+
+def _extract_gemini_text(data: dict) -> str:
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    return "".join(str(p.get("text") or "") for p in parts)
+
+
 def _call_gemini(
     prompt: str,
     system: str = "",
     use_search: bool = False,
     timeout: int = 30,
 ) -> str:
-    model = config.GEMINI_MODEL or "gemini-2.5-flash"
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent"
-    )
-    body: Dict[str, Any] = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.1},
-    }
-    if system:
-        body["systemInstruction"] = {"parts": [{"text": system}]}
-    if use_search:
-        # Built-in Google Search grounding on Gemini free tier.
-        # Note: responseMimeType=application/json cannot always be combined with
-        # google_search tool in all Gemini versions, so we parse JSON from text.
-        body["tools"] = [{"google_search": {}}]
-    else:
-        body["generationConfig"]["responseMimeType"] = "application/json"
+    global _resolved_gemini_target
 
-    resp = requests.post(
-        url,
-        params={"key": config.GEMINI_API_KEY},
-        json=body,
-        timeout=timeout,
-    )
-    if resp.status_code in _FATAL_STATUSES:
-        detail = resp.text[:200]
-        _mark_down("gemini", f"HTTP {resp.status_code}: {detail}",
-                   seconds=90 if resp.status_code == 429 else 600)
-        raise RuntimeError(f"Gemini HTTP {resp.status_code}: {detail}")
-    resp.raise_for_status()
-    data = resp.json()
-    candidates = data.get("candidates") or []
-    if not candidates:
-        return ""
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    return "".join(str(p.get("text") or "") for p in parts)
+    api_key = config.GEMINI_API_KEY
+    cfg_model = (config.GEMINI_MODEL or "gemini-flash-latest").strip()
+    cfg_base = (getattr(config, "GEMINI_BASE_URL", "") or "").strip().rstrip("/")
+    if cfg_base and "aiplatform.googleapis.com" in cfg_base and "/publishers/google" not in cfg_base:
+        cfg_base = cfg_base.rstrip("/") + ("/publishers/google" if "/v1" in cfg_base else "/v1beta1/publishers/google")
+
+    def _make_body(with_search: bool) -> Dict[str, Any]:
+        b: Dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1},
+        }
+        if system:
+            b["systemInstruction"] = {"parts": [{"text": system}]}
+        if with_search:
+            b["tools"] = [{"google_search": {}}]
+        else:
+            b["generationConfig"]["responseMimeType"] = "application/json"
+        return b
+
+    # Build candidate (base_url, model) attempts; cached working pair goes first.
+    attempts: List[Tuple[str, str]] = []
+    if _resolved_gemini_target:
+        attempts.append(_resolved_gemini_target)
+
+    primary_base = cfg_base or _GEMINI_STUDIO_BASE
+    attempts.append((primary_base, cfg_model))
+    if cfg_model != "gemini-flash-latest":
+        attempts.append((primary_base, "gemini-flash-latest"))
+
+    # If the user pasted a Vertex AI Express key (AQ.) without setting GEMINI_BASE_URL,
+    # try Vertex Express automatically if AI Studio rejects the key or model.
+    if not cfg_base and api_key.startswith("AQ."):
+        attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.5-flash"))
+        attempts.append((_GEMINI_VERTEX_BASE, "gemini-2.0-flash"))
+
+    seen_attempts = set()
+    last_err = ""
+    discovered_checked = False
+
+    idx = 0
+    while idx < len(attempts):
+        base_url, model = attempts[idx]
+        idx += 1
+        if (base_url, model) in seen_attempts:
+            continue
+        seen_attempts.add((base_url, model))
+
+        resp = _gemini_post(base_url, model, api_key, _make_body(use_search), timeout)
+
+        # If google_search tool caused 400 on this model, retry plain JSON mode immediately.
+        if resp.status_code == 400 and use_search:
+            resp = _gemini_post(base_url, model, api_key, _make_body(False), timeout)
+
+        if resp.status_code == 200:
+            _resolved_gemini_target = (base_url, model)
+            return _extract_gemini_text(resp.json())
+
+        last_err = f"HTTP {resp.status_code} ({model}): {resp.text[:180]}"
+
+        if resp.status_code == 429:
+            _mark_down("gemini", last_err, seconds=90)
+            raise RuntimeError(last_err)
+
+        # 404 model not found on AI Studio -> dynamically discover an active Flash model!
+        if resp.status_code == 404 and base_url == _GEMINI_STUDIO_BASE and not discovered_checked:
+            discovered_checked = True
+            discovered = _discover_studio_flash_model(base_url, api_key)
+            if discovered and (base_url, discovered) not in seen_attempts:
+                attempts.insert(idx, (base_url, discovered))
+                logger.info("Auto-discovered working Gemini model: %s", discovered)
+            continue
+
+        # 401/403 on AI Studio with AQ. key -> keep going to try Vertex Express fallback.
+        if resp.status_code in (401, 403):
+            continue
+
+    _mark_down("gemini", last_err or "Gemini request failed", seconds=300)
+    raise RuntimeError(last_err or "Gemini request failed")
 
 
 def _call_groq(
@@ -266,6 +396,6 @@ def complete_json(
                 return parsed, provider
             logger.info("AI provider '%s' returned non-JSON response", provider)
         except Exception as exc:
-            logger.info("AI provider '%s' failed: %s", provider, str(exc)[:180])
+            logger.info("AI provider '%s' failed: %s", provider, _redact(str(exc))[:180])
             continue
     return None, ""

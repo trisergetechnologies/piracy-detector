@@ -325,3 +325,88 @@ def test_batched_free_ai_and_telegram_judge(monkeypatch):
     filtered = content_analyzer.judge_telegram_hits(hits, "KD Live", ["English Special"])
     assert [h["channel_id"] for h in filtered] == ["c1"]
     assert filtered[0]["confidence"] >= 85
+
+
+def test_adda247_rival_ssc_video_is_never_flagged_for_kd_live():
+    """Reproduces the exact false positive: Adda247 SSC Exams posting an SSC GD
+    class with 5.9K views and its own t.me/adda247 link during a KD Live scan."""
+    from core.edtech_keywords import course_search_queries, is_distinctive_course
+
+    # Generic exam titles are NOT distinctive brand courses and are bound to KD Live.
+    assert not is_distinctive_course("SSC GD 2026", "KD Live")
+    assert not is_distinctive_course("UPSI New Vacancy 2026", "KD Live")
+    qs = course_search_queries(["SSC GD 2026", "English Special"], ["Atul"], entity_name="KD Live")
+    assert all("kd live" in q.lower() for q in qs)
+
+    adda_video = {
+        "video_id": "adda0000001",
+        "channel_id": "UC_adda247_ssc",
+        "channel_title": "Adda247 SSC Exams",
+        "title": "SSC MTS/SSC GD 2026 | Top 50 Synonym for MTS, GD Exams | Hindi By Atul Sir",
+        "description": "Join our Telegram: https://t.me/adda247 for daily PDFs.",
+        "duration_seconds": 3183,
+        "view_count": 5900,
+    }
+    adda_channel = {
+        "statistics": {"subscriberCount": "3200000"},
+        "snippet": {"title": "Adda247 SSC Exams", "description": "India's No 1 SSC channel"},
+    }
+    adda_video["heuristic"] = piracy_heuristic_score(
+        adda_video,
+        catalog={"video_ids": set(), "channel_ids": set(), "title_index": [], "duration_map": {}},
+        channel_map={adda_video["channel_id"]: adda_channel},
+        entity_name="KD Live",
+        course_terms=["SSC GD 2026", "UPSI New Vacancy 2026"],
+    )
+    sigs = adda_video["heuristic"]["signals"]
+    assert "telegram_in_desc" not in sigs  # own t.me/adda247 is not a KD Live piracy funnel
+    assert not any(s.startswith("course_mention:") for s in sigs)
+    assert not any(s.startswith("low_views:") for s in sigs)  # 3.2M-sub channel is not low-view pirate
+    assert piracy_evidence(adda_video, {"llm_error": True})["tier"] is None
+    adda_video["score_result"] = {"classification": "PIRATED", "reason": "LIKELY: forced"}
+    assert keep_piracy_hit(adda_video, "KD Live", adda_channel) == (False, "large_rival_channel")
+
+
+def test_gemini_uses_header_and_discovers_model_on_404(monkeypatch):
+    llm_client.reset_breakers()
+    monkeypatch.setattr(config, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "AQ.secret_test_key")
+    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setattr(config, "GEMINI_BASE_URL", "")
+
+    seen_headers = []
+    seen_urls = []
+
+    class Resp:
+        def __init__(self, code, payload):
+            self.status_code = code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, headers=None, json=None, timeout=30, params=None):
+        seen_urls.append(url)
+        seen_headers.append(headers or {})
+        assert params is None or "key" not in params
+        assert "AQ.secret_test_key" not in url
+        if "gemini-3.8-flash" in url:
+            return Resp(200, {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+        return Resp(404, {"error": {"message": "model not found"}})
+
+    def fake_get(url, params=None, headers=None, timeout=12):
+        assert (headers or {}).get("x-goog-api-key") == "AQ.secret_test_key"
+        return Resp(200, {"models": [
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+        ]})
+
+    monkeypatch.setattr(llm_client.requests, "post", fake_post)
+    monkeypatch.setattr(llm_client.requests, "get", fake_get)
+
+    parsed, provider = llm_client.complete_json("hello")
+    assert provider == "gemini"
+    assert parsed == {"ok": True}
+    assert any("gemini-3.8-flash" in u for u in seen_urls)
+    assert all(h.get("x-goog-api-key") == "AQ.secret_test_key" for h in seen_headers)
+

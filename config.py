@@ -48,7 +48,10 @@ YOUTUBE_LIST_COST = 1
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "auto").strip().lower()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+# gemini-flash-latest auto-resolves to the current active Flash model on new keys
+# (gemini-2.5-flash returns 404 on newly created keys).
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
+GEMINI_BASE_URL = os.environ.get("GEMINI_BASE_URL", "").strip().rstrip("/")
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()

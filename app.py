@@ -486,7 +486,9 @@ def _learn_course_keywords(
     profile = dict(profile)
     profile["courses"] = courses[:12]
     profile["teachers"] = teachers[:6]
-    profile["queries"] = course_search_queries(profile["courses"], profile["teachers"])
+    profile["queries"] = course_search_queries(
+        profile["courses"], profile["teachers"], entity_name=entity_name
+    )
     profile["expanded_by_model"] = bool(ai_intel.get("used_ai") or expanded.get("used_model"))
     return profile
 

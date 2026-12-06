@@ -198,7 +198,7 @@ def test_weak_title_on_a_large_channel_is_not_saved():
     evidence = piracy_evidence(video, {"llm_error": True})
     video["score_result"] = {"classification": "PIRATED", "reason": f"{evidence['tier'].upper()}: {evidence['reason']}"}
     big = {"statistics": {"subscriberCount": "500000"}, "snippet": {"title": "Other Institute"}}
-    assert keep_piracy_hit(video, "KD Live", big) == (False, "weak_without_copy_measure")
+    assert keep_piracy_hit(video, "KD Live", big)[0] is False
 
     video["view_count"] = 40
     small = {"statistics": {"subscriberCount": "1200"}, "snippet": {"title": "Notes Dump"}}

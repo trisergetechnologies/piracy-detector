@@ -45,15 +45,30 @@ _GENERIC = {
     "what", "when", "this", "that", "into", "over", "under", "pw", "unacademy",
     "vedantu", "byjus", "byju",
     # Verticals shared by every coaching brand. "Banking" alone is not a course.
-    "banking", "defence", "defense", "insurance", "railway", "police", "teaching",
-    "cgl", "chsl", "ntpc", "exam", "exams",
+    "banking", "defence", "defense", "insurance", "railway", "railways", "police",
+    "teaching", "cgl", "chsl", "mts", "cpo", "ntpc", "exam", "exams",
+    "vacancy", "vacancies", "notification", "form", "fill", "documents", "document",
+    "cutoff", "result", "results", "admit", "card", "answer", "paper", "pyq", "pyqs",
+    "mcq", "mcqs", "set", "sets", "vocab", "vocabulary", "synonym", "synonyms",
+    "antonym", "antonyms", "idioms", "phrases", "grammar", "comprehension",
+    "reasoning", "aptitude", "quant", "quantitative", "static", "general",
+    "awareness", "knowledge", "computer", "sanskrit", "top", "most", "important",
+    "expected", "previous", "year", "years", "special", "target", "mission",
+    "latest", "series", "topic", "wise", "playlist", "timetable", "preparation",
+    "prep", "constable", "daroga", "lekhpal", "patwari", "bharti", "pariksha",
+    "sampoorn", "sampurna", "samanya", "sabse", "best", "full", "new",
+    "delhi", "bihar", "rajasthan", "haryana", "state", "board", "group",
 }
 
 # Exam labels that belong in a course name but are not a course by themselves.
 _LEVEL = {
     "jee", "neet", "upsc", "cat", "gate", "ssc", "ibps", "rrb", "nda", "cuet",
     "foundation", "mains", "advanced", "prelims", "inter", "final",
-    "ca", "cs", "cma",
+    "ca", "cs", "cma", "cgl", "chsl", "mts", "gd", "cpo", "steno", "stenographer",
+    "upsi", "si", "vdo", "pet", "tet", "ctet", "uptet", "supertet", "dsssb",
+    "kvs", "nvs", "bpsc", "uppsc", "mppsc", "rpsc", "ras", "pcs", "cds", "afcat",
+    "agniveer", "airforce", "navy", "army", "clerk", "sbi", "rbi", "lic", "alp",
+    "rpf", "upsssc",
 }
 
 # School subjects and chapter topics. They match every coaching channel.
@@ -305,13 +320,24 @@ def course_search_queries(
     courses: List[str],
     teachers: Optional[List[str]] = None,
     limit: int = 24,
+    entity_name: str = "",
 ) -> List[str]:
-    """Search strings for those courses. Bare names first, then telegram bait.
+    """Search strings for those courses. Bare distinctive names first, then telegram bait.
 
-    The paid YouTube API takes the front of this list, so the course name
-    itself is searched before "full lecture" / "free" variants.
+    Generic exam names (e.g. "SSC GD 2026") are bound to *entity_name* so YouTube
+    search finds target piracy instead of unrelated rival coaching institutes.
     """
-    courses = [c.strip() for c in courses if c and c.strip()][:8]
+    brand = " ".join((entity_name or "").split()).strip()
+    bound_courses: List[str] = []
+    for raw in courses or []:
+        c = " ".join(str(raw).split()).strip()
+        if not c:
+            continue
+        if brand:
+            c = _display_phrase(bind_to_brand(brand, c))
+        if c and c.lower() not in (x.lower() for x in bound_courses):
+            bound_courses.append(c)
+    courses = bound_courses[:8]
     teachers = [t.strip() for t in (teachers or []) if t and t.strip()][:4]
     ordered: List[str] = []
     ordered.extend(courses)
@@ -320,8 +346,9 @@ def course_search_queries(
     ordered.extend(f"{c} free" for c in courses)
     ordered.extend(f"{c} free me" for c in courses[:4])
     for teacher in teachers:
-        ordered.append(f"{teacher} sir full lecture")
-        ordered.append(f"{teacher} sir telegram")
+        prefix = f"{brand} {teacher}" if brand and brand.lower() not in teacher.lower() else teacher
+        ordered.append(f"{prefix} sir full lecture")
+        ordered.append(f"{prefix} sir telegram")
     out: List[str] = []
     seen = set()
     for q in ordered:
@@ -398,6 +425,19 @@ def _ytdlp_channels(query: str, limit: int = 8) -> List[dict]:
     except Exception as exc:
         logger.info("yt-dlp channel search failed for %s: %s", query, exc)
     return out
+
+
+def is_distinctive_course(phrase: str, entity_name: str = "") -> bool:
+    """True when *phrase* is either bound to the brand or has a distinctive batch word
+    (not merely generic Indian exam words like 'SSC GD 2026' or 'UP SI Vacancy')."""
+    folded = _fold(phrase)
+    if len(folded) < 4:
+        return False
+    brand = _fold(entity_name)
+    if brand and (folded == brand or brand in folded):
+        return True
+    tokens = [tok for tok in folded.split() if tok]
+    return any(_is_distinctive(tok) for tok in tokens)
 
 
 def bind_to_brand(entity_name: str, phrase: str) -> str:

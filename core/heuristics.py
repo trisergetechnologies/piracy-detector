@@ -26,16 +26,38 @@ from config import (
     PIRACY_VERY_LOW_VIEW_COPY,
 )
 from core.catalog import best_catalog_match
-from core.edtech_keywords import channel_matches_known
+from core.edtech_keywords import channel_matches_known, is_distinctive_course
 from core.youtube_client import safe_int
 
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_RE = re.compile(r"(t\.me/|telegram\.me/|telegram|tg://)", re.IGNORECASE)
+_TG_HANDLE_RE = re.compile(r"(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,})", re.IGNORECASE)
 _FILE_SHARE_RE = re.compile(
     r"(drive\.google\.com|mega\.nz|mediafire\.com|dropbox\.com|terabox|1024terabox|pdisk|mdisk)",
     re.IGNORECASE,
 )
+
+
+def _is_self_telegram_only(desc: str, channel_title: str) -> bool:
+    """True when every t.me/ handle in *desc* belongs to the uploader's own channel brand
+    (e.g. 'Adda247 SSC Exams' linking t.me/adda247). Own-brand links are not piracy funnels."""
+    handles = [m.group(1).lower() for m in _TG_HANDLE_RE.finditer(desc or "")]
+    if not handles:
+        return False
+    ignore = {
+        "exams", "exam", "classes", "class", "official", "live", "study", "academy",
+        "channel", "free", "batch", "leaked", "leak", "notes", "course", "courses",
+        "lecture", "lectures", "telegram", "dump", "backup", "archive", "paid",
+        "zone", "point", "hindi", "english", "maths", "science", "india", "online",
+    }
+    ch_tokens = [
+        tok for tok in re.findall(r"[a-z0-9]{4,}", (channel_title or "").lower())
+        if tok not in ignore
+    ]
+    if not ch_tokens:
+        return False
+    return all(any(tok in h for tok in ch_tokens) for h in handles)
 _SHORT_LINK_RE = re.compile(r"(bit\.ly/|linktr\.ee/|cutt\.ly/|tinyurl\.com/|rb\.gy/)", re.IGNORECASE)
 _PIRATE_CHANNEL_WORDS = (
     "free", "leaked", "leak", "pirate", "batch", "notes", "pdf", "telegram",
@@ -123,7 +145,8 @@ def piracy_heuristic_score(
         signals.append("medium_duration")
 
     # --- Description bait links ---
-    has_tg = bool(_TELEGRAM_RE.search(desc))
+    raw_has_tg = bool(_TELEGRAM_RE.search(desc))
+    has_tg = raw_has_tg and not _is_self_telegram_only(desc, channel_title)
     has_share = bool(_FILE_SHARE_RE.search(desc))
     if has_tg:
         score += 18
@@ -139,14 +162,16 @@ def piracy_heuristic_score(
         score += 12
         signals.append("piracy_title_kw")
 
-    blob = f"{title} {desc}".lower()
-    name_l = (entity_name or "").strip().lower()
-    if name_l and name_l in blob:
-        score += 10
+    blob = f"{title} {desc} {channel_title}".lower()
+    blob_compact = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", blob)
+    name_l = " ".join((entity_name or "").strip().lower().split())
+    name_compact = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", name_l)
+    if (name_l and name_l in blob) or (len(name_compact) >= 5 and name_compact in blob_compact):
+        score += 14
         signals.append("brand_mention")
     for term in course_terms or []:
         t = " ".join(str(term).split()).lower()
-        if len(t) >= 4 and t in blob:
+        if len(t) >= 4 and is_distinctive_course(t, entity_name) and t in blob:
             score += 18
             signals.append(f"course_mention:{term.strip()}")
             break
@@ -180,6 +205,7 @@ def piracy_heuristic_score(
     subs = safe_int(subs_raw) if subs_raw not in (None, "") else None
     views = safe_int(video.get("view_count")) if video.get("view_count") is not None else None
 
+    is_large = False
     if subs is not None:
         if subs < PIRACY_TINY_CHANNEL_SUBS:
             score += 15
@@ -188,13 +214,15 @@ def piracy_heuristic_score(
             score += 9
             signals.append(f"small_channel:{subs}")
         elif subs >= PIRACY_RIVAL_CHANNEL_SUBS:
+            is_large = True
             signals.append(f"large_channel:{subs}")
             # Large established channels are usually rivals/news unless they match
-            # exact official content or post piracy links.
-            if not (has_tg or has_share or "duration_match_official" in signals):
-                score -= 22
+            # exact official content or post explicit file-share leaks.
+            if not (has_share or "duration_match_official" in signals):
+                score -= 30
 
-    if views is not None:
+    # A fresh upload on a 1M+ subscriber channel having 5K views is NOT a low-view pirate copy.
+    if views is not None and not is_large:
         if views < PIRACY_VERY_LOW_VIEW_COPY:
             score += 8
             signals.append(f"low_views:{views}")
